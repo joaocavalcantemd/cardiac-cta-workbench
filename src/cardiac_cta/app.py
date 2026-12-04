@@ -119,6 +119,10 @@ def main(argv: list[str] | None = None) -> int:
     from cardiac_cta.logging_config import configure_logging
 
     configure_logging()
+    if argv and argv[0] == "--analyze":
+        from cardiac_cta.cli import main as cli_main
+
+        return cli_main(argv)
     if argv and argv[0] == "--smoke-test":
         shot = argv[argv.index("--screenshot") + 1] if "--screenshot" in argv else None
         return smoke_test(shot, check_worker="--check-worker" in argv)

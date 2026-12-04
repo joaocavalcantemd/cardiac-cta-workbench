@@ -1,0 +1,120 @@
+"""Headless analysis of one study (used for the real-data validation and as the basis for batch processing).
+
+    CardiacCTAWorkbench-cli.exe --analyze <dicom folder or zip> --out <folder>
+        [--model ts_heartchambers_highres] [--series-key KEY | --series-number N] [--threads N] [--propose-landmarks]
+
+Writes the same export as the GUI plus ``analysis_summary.json``. Patient identifiers are not printed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import SimpleITK as sitk
+
+from cardiac_cta.dicom.loader import load_series
+from cardiac_cta.dicom.scanner import default_series, scan_path
+from cardiac_cta.landmarks.refine import propose_landmarks
+from cardiac_cta.paths import runs_dir
+from cardiac_cta.quant.export import export_results
+from cardiac_cta.quant.volumes import compute_measurements, lv_mass_g, quality_flags
+from cardiac_cta.segmentation import totalseg
+from cardiac_cta.segmentation.models import MODELS_BY_ID
+from cardiac_cta.segmentation.result import load_model_output
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="CardiacCTAWorkbench-cli --analyze")
+    p.add_argument("--analyze", required=True, help="DICOM folder or ZIP")
+    p.add_argument("--out", required=True)
+    p.add_argument("--model", default="ts_heartchambers_highres", choices=sorted(MODELS_BY_ID))
+    p.add_argument("--series-key", default=None)
+    p.add_argument("--series-number", type=int, default=None)
+    p.add_argument("--threads", type=int, default=0)
+    p.add_argument("--list-series", action="store_true", help="only list detected series")
+    p.add_argument("--propose-landmarks", action="store_true")
+    return p
+
+
+def main(argv: list[str]) -> int:
+    args = build_parser().parse_args(argv)
+    t0 = time.time()
+    series = scan_path(Path(args.analyze), progress=None)
+    print(f"Detected {len(series)} series in {time.time() - t0:.0f} s")
+    for s in series:
+        print(f"  [{s.status:11s}] score {s.score:5.2f}  #{s.series_number}  {s.description}  "
+              f"{'[' + s.phase_label + ']' if s.phase_label else ''}  {s.n_slices} images  "
+              f"{'; '.join(s.reasons)[:120]}")
+    if args.list_series:
+        return 0
+    chosen = None
+    if args.series_key:
+        chosen = next((s for s in series if s.key == args.series_key), None)
+    elif args.series_number is not None:
+        chosen = next((s for s in series if s.series_number == args.series_number and s.is_loadable), None)
+    else:
+        chosen = default_series(series)
+    if chosen is None:
+        print("No loadable series selected.")
+        return 2
+    print(f"Selected: {chosen.display_name()} ({chosen.n_slices} slices)")
+    vol = load_series(chosen)
+    for w in vol.warnings:
+        print("  warning:", w)
+    spec = MODELS_BY_ID[args.model]
+    run_dir = runs_dir() / f"{vol.pseudonym}_{spec.task}_{time.strftime('%Y%m%d_%H%M%S')}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    ct_path = run_dir / "ct.nii.gz"
+    sitk.WriteImage(vol.image, str(ct_path), useCompression=True)
+    out_path = run_dir / "model_output.nii.gz"
+    cmd = totalseg.worker_command("run", "--model", spec.id, "--input", str(ct_path), "--output", str(out_path))
+    if args.threads:
+        cmd += ["--threads", str(args.threads)]
+    t1 = time.time()
+    proc = subprocess.run(cmd, env=totalseg.worker_environment(args.threads or None), capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+    (run_dir / "worker.log").write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
+    seconds = time.time() - t1
+    events = [json.loads(line[8:]) for line in proc.stdout.splitlines() if line.startswith("@@EVENT ")]
+    versions = next((e for e in events if e.get("event") == "versions"), {})
+    print(f"Worker exit {proc.returncode} after {seconds:.0f} s")
+    if proc.returncode != 0 or not out_path.exists():
+        for e in events:
+            if e.get("event") == "error":
+                print("  error:", e.get("text"))
+        print(proc.stdout[-3000:])
+        print(proc.stderr[-3000:])
+        return 3
+    res = load_model_output(out_path, vol.image, spec, {"versions": versions, "inference_seconds": round(seconds, 1)})
+    landmarks = propose_landmarks(res.array.copy(), vol.image) if args.propose_landmarks else []
+    written = export_results(Path(args.out), pseudonym=vol.pseudonym, ct=vol.image, ai=res, landmarks=landmarks,
+                             processing_log=proc.stdout)
+    keys = tuple(dict.fromkeys(spec.label_map.values()))
+    ms = compute_measurements(res.labels, keys)
+    summary = {
+        "series": chosen.display_name(),
+        "pseudonym": vol.pseudonym,
+        "size": list(vol.image.GetSize()),
+        "spacing_mm": list(vol.image.GetSpacing()),
+        "model": spec.id,
+        "inference_seconds": round(seconds, 1),
+        "versions": versions,
+        "geometry": res.geometry_notes,
+        "volumes_ml": {m.key: round(m.volume_ml, 1) for m in ms},
+        "lv_mass_g": None if lv_mass_g(ms) is None else round(lv_mass_g(ms), 1),
+        "qc": [f"{f.severity}: {f.message}" for f in quality_flags(res.labels, spec.expected_keys, res.geometry_notes)],
+        "landmarks": [lm.to_dict() for lm in landmarks],
+        "files": sorted(written),
+    }
+    Path(args.out, "analysis_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(json.dumps({k: v for k, v in summary.items() if k not in ("landmarks", "files")}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

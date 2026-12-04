@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: windows-2022
@@ -103,3 +107,21 @@ jobs:
           name: CardiacCTAWorkbench-Setup
           path: dist/installer/CardiacCTAWorkbench-Setup.exe
           compression-level: 0
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CardiacCTAWorkbench-Setup
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: CardiacCTAWorkbench-Setup.exe
+          prerelease: true
+          body: |
+            Research prototype, not a medical device. AI model weights are not included; the application downloads
+            them on first use after licence acceptance. See README and docs/TEST_REPORT.md.
