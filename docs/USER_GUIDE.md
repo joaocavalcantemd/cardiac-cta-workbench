@@ -92,7 +92,11 @@ estimated time left (median of the recent phase times × phases still to do). Se
 (a running study stops; finished phases are kept and reused when it is resumed), *Cancel*, *Move up* / *Move down*.
 
 **Progress on the study list.** The *4D analysis* column shows a bar with the % of phases segmented, coloured from
-red (0 %) through amber to green (100 %), live while the batch runs.
+red (0 %) through amber to green (100 %), live while the batch runs or while a 4D segmentation runs in the viewer.
+
+**Bottom tabs.** *Series* (thumbnails of the selected study), *Sessions* (saved sessions of the selected study),
+*Functional series* (every multiphase series of the studies listed above, with its 4D progress bar, LV / RV EF,
+regurgitant volume and fraction and LV mass; double-click opens it in the 4D tab) and *Batch*.
 
 ## 4. Viewing (MPR)
 

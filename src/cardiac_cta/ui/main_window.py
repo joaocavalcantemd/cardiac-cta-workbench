@@ -688,6 +688,7 @@ class MainWindow(QMainWindow):
         dock = QDockWidget("4D · Cardiac cycle", self)
         dock.setObjectName("fourd_dock")
         self.fourd = FourDPanel(self)
+        self.fourd.progressChanged.connect(self.studies.update_progress)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.NoFrame)

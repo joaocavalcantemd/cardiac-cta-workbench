@@ -161,6 +161,8 @@ class VolumeCurve(QWidget):
 class FourDPanel(QWidget):
     """Lives in the right dock. ``host`` is the main window (task runner, device/threads settings, viewer)."""
 
+    progressChanged = Signal(str)  # study UID: a phase started / finished (the study list shows it live)
+
     def __init__(self, host) -> None:
         super().__init__()
         self.host = host
@@ -429,6 +431,23 @@ class FourDPanel(QWidget):
         elif len(self._cine_items()) >= 2 and not self.cine_timer.isActive():
             self.toggle_play()
 
+    def live_progress(self) -> dict | None:
+        """The running 4D segmentation (for the study list): study / series, phases done, current phase."""
+        if not self.infos or not self.phases:
+            return None
+        return {
+            "study_uid": self.infos[0].study_uid,
+            "series_uid": self.series_combo.currentData(),
+            "done": sum(p.status == "done" for p in self.phases),
+            "n": len(self.phases),
+            "running": self.is_running(),
+            "label": next((p.label for p in self.phases if p.status == "running"), ""),
+        }
+
+    def _emit_progress(self) -> None:
+        if self.infos:
+            self.progressChanged.emit(self.infos[0].study_uid)
+
     def _phase_dir(self, pr: fourd.PhaseResult, idx: int) -> Path:
         return fourd.phase_dir(self.out_dir, pr.percent, idx)
 
@@ -486,6 +505,7 @@ class FourDPanel(QWidget):
             self.worker.kill()
         self.status.setText("Stopped. Finished phases are kept; press Segment phases to continue.")
         self._finish()
+        self._emit_progress()
 
     def _finish(self) -> None:
         self.run_button.setEnabled(True)
@@ -500,6 +520,7 @@ class FourDPanel(QWidget):
             self._finish()
             self._refresh()
             self.save_session()
+            self._emit_progress()
             return
         # ED / ES first: the phases that decide EDV / ESV / EF, then the rest of the cycle
         done_vols = {n: p.volumes for n, p in enumerate(self.phases) if p.status == "done"}
@@ -514,6 +535,7 @@ class FourDPanel(QWidget):
         self.status.setText(f"Phase {done_n + 1} of {self._n_total} ({pr.label}): reading images…")
         self.host.seg_progress.start(f"4D {pr.label}", done_n + 1, self._n_total)
         self._refresh()
+        self._emit_progress()
         info = self.infos[i]
         pdir = self._phase_dir(pr, i)
         pdir.mkdir(parents=True, exist_ok=True)

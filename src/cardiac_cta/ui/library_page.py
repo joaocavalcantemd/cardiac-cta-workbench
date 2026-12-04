@@ -51,7 +51,9 @@ log = get_logger(__name__)
 THUMB = 150
 PERIODS = (("All", "all"), ("Today", "today"), ("Last week", "week"), ("Last month", "month"), ("Last year", "year"))
 STUDY_COLUMNS = ["Patient", "Patient ID", "Sex", "Birth date", "Accession", "Study date", "Description", "Modality",
-                 "Series", "Images", "Imported", "Functional series", "4D analysis", "Sessions"]
+                 "Series", "Images", "Imported", "Functional series", "4D analysis"]
+FUNC_COLUMNS = ["Study", "Study date", "Description", "Functional series", "Phases", "% R-R", "4D analysis", "LV EF",
+                "RV EF", "RVol mL", "RF %", "LV mass g"]
 BATCH_COLUMNS = ["Study", "Series", "Status", "Phases", "LV EDV", "LV ESV", "LV EF", "RV EDV", "RV ESV", "RV EF",
                  "RVol mL", "RF", "LV mass g", "Time"]
 
@@ -257,6 +259,21 @@ class StudiesPage(QWidget):
         row.addStretch(1)
         sl.addLayout(row)
         self.tabs.addTab(w, "Sessions")
+        # Functional series (multiphase) of the listed studies, with their 4D progress
+        self.func_table = QTableWidget(0, len(FUNC_COLUMNS))
+        self.func_table.setHorizontalHeaderLabels(FUNC_COLUMNS)
+        self.func_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.func_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.func_table.verticalHeader().setVisible(False)
+        self.func_table.verticalHeader().setDefaultSectionSize(BAR_ROW_PX)
+        fh = self.func_table.horizontalHeader()
+        fh.setSectionResizeMode(QHeaderView.ResizeToContents)
+        fh.setSectionResizeMode(FUNC_COLUMNS.index("4D analysis"), QHeaderView.Stretch)
+        self.func_table.setItemDelegateForColumn(FUNC_COLUMNS.index("4D analysis"), ProgressDelegate(self.func_table))
+        self.func_table.setToolTip("Double-click to open the series in the 4D tab")
+        self.func_table.cellDoubleClicked.connect(lambda r, _c: self._open_functional(r))
+        self._func_rows: list = []
+        self.tabs.addTab(self.func_table, "Functional series")
         # Batch
         self.tabs.addTab(self.batch, "Batch")
         split.addWidget(self.tabs)
@@ -283,9 +300,8 @@ class StudiesPage(QWidget):
         self.table.setRowCount(len(self.entries))
         for r, e in enumerate(self.entries):
             status = fourd_status(e)
-            sessions = session_store.sessions_for_study(e.study_uid)
             func = ", ".join(f"#{m.number} {m.n_phases} ph" for m in e.multiphase) or "–"
-            fourd_text = "; ".join(s.text() for s in status) or "–"
+            fourd_text = "; ".join(t for t in (s.text() for s in status) if t != "–") or "–"
             vals = [
                 e.patient_name.replace("^", ", ") if show else e.pseudonym(),
                 e.patient_id if show else "hidden",
@@ -300,11 +316,10 @@ class StudiesPage(QWidget):
                 e.imported[:10],
                 func,
                 fourd_text,
-                str(len(sessions)) if sessions else "",
             ]
             for c, v in enumerate(vals):
                 item = QTableWidgetItem(v)
-                if c in (8, 9, 13):
+                if c in (8, 9):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if c == STUDY_COLUMNS.index("4D analysis"):
                     pct = self.progress_of(e, status)
@@ -324,19 +339,88 @@ class StudiesPage(QWidget):
                 self.table.selectRow(r)
         if self.entries and not self._selected_rows():
             self.table.selectRow(0)
+        self._fill_functional()
+
+    # ------------------------------------------------------------------ functional series tab
+    def _fill_functional(self) -> None:
+        """Every functional (multiphase) series of the studies listed above, with its 4D progress and results."""
+        rows = []
+        for e in self.entries:
+            status = {st.series_uid: st for st in fourd_status(e)}
+            for m in e.multiphase:
+                rows.append((e, m, status.get(m.series_uid)))
+        self._func_rows = rows
+        t = self.func_table
+        t.setRowCount(len(rows))
+        show = self.show_ids.isChecked()
+        for r, (e, m, st) in enumerate(rows):
+            sm = (st.summary if st else {}) or {}
+            lv, rv = sm.get("LV") or {}, sm.get("RV") or {}
+            reg = sm.get("regurgitation") or {}
+            mass = (sm.get("LV_mass_g") or {}).get("at_ed")
+
+            def f(v, fmt="{:.0f}"):
+                return "" if v is None else fmt.format(v)
+
+            vals = [e.patient_name.replace("^", ", ") if show else e.pseudonym(), _fmt_date(e.study_date),
+                    e.study_description, f"#{m.number} {m.description}", str(m.n_phases), m.phase_range, "",
+                    f(lv.get("EF")), f(rv.get("EF")), f(reg.get("volume_ml"), "{:.1f}"),
+                    f(reg.get("fraction_percent")), f(mass)]
+            for c, v in enumerate(vals):
+                item = QTableWidgetItem(v)
+                if c >= 4 and c != 6:
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                t.setItem(r, c, item)
+            self._set_func_progress(r)
+
+    def _set_func_progress(self, r: int) -> None:
+        e, m, _ = self._func_rows[r]
+        st = next((x for x in fourd_status(e) if x.series_uid == m.series_uid), None)
+        pct, text = self._series_progress(e, m.series_uid, st)
+        item = self.func_table.item(r, FUNC_COLUMNS.index("4D analysis"))
+        item.setData(Qt.UserRole, pct)
+        item.setText(text)
+
+    def _series_progress(self, e: StudyEntry, series_uid: str, st) -> tuple[float | None, str]:
+        live = self._viewer_live(e.study_uid)
+        if live and live["series_uid"] == series_uid:
+            return 100.0 * live["done"] / max(live["n"], 1), f"segmenting in viewer · {live['label']}"
+        job = self.batch.job_for(e.study_uid)
+        if job is not None and job["series_uid"] == series_uid and job["status"] in ("queued", "running", "paused"):
+            return 100.0 * job["done"] / max(job["n"], 1), job["status"]
+        if st is None or st.n_done == 0:
+            return None, "not analysed"
+        return 100.0 * st.n_done / max(st.n_phases, 1), st.text()
+
+    def _open_functional(self, r: int) -> None:
+        if 0 <= r < len(getattr(self, "_func_rows", [])):
+            e, m, _ = self._func_rows[r]
+            self.openStudy.emit(e, ("4d", m.series_uid))
+
+    def _viewer_live(self, study_uid: str) -> dict | None:
+        """The 4D segmentation running in the viewer, if it is this study's."""
+        panel = getattr(self.host, "fourd", None)
+        live = panel.live_progress() if panel is not None else None
+        return live if live and live["running"] and live["study_uid"] == study_uid else None
 
     def progress_of(self, e: StudyEntry, status=None) -> float | None:
         """% of the functional series' phases segmented (live for a study in the batch); None when not started."""
+        live = self._viewer_live(e.study_uid)
+        if live:
+            return 100.0 * live["done"] / max(live["n"], 1)
         job = self.batch.job_for(e.study_uid)
         if job is not None and job["n"]:
             return 100.0 * job["done"] / job["n"]
         status = fourd_status(e) if status is None else status
-        best = max(status, key=lambda st: st.n_phases, default=None)
+        best = max(status, key=lambda st: (st.n_done, st.n_phases), default=None)
         if best is None or best.n_done == 0:
             return None
         return 100.0 * best.n_done / max(best.n_phases, 1)
 
     def progress_text(self, e: StudyEntry, status) -> str:
+        live = self._viewer_live(e.study_uid)
+        if live:
+            return f"segmenting in viewer · {live['label']}"
         job = self.batch.job_for(e.study_uid)
         if job is not None and job["status"] in ("queued", "running", "paused"):
             word = {"queued": "queued", "running": "segmenting", "paused": "paused"}[job["status"]]
@@ -352,9 +436,14 @@ class StudiesPage(QWidget):
                 item = self.table.item(r, col)
                 if item is not None:
                     status = fourd_status(e)
-                    item.setData(Qt.UserRole, self.progress_of(e, status))
-                    item.setText(self.progress_text(e, status))
-                return
+                    pct = self.progress_of(e, status)
+                    item.setData(Qt.UserRole, pct)
+                    item.setText(self.progress_text(e, status) if pct is not None else
+                                 ("; ".join(t for t in (s.text() for s in status) if t != "–") or "–"))
+                break
+        for r, (fe, _m, _st) in enumerate(getattr(self, "_func_rows", [])):
+            if fe.study_uid == study_uid:
+                self._set_func_progress(r)
 
     def select_study(self, study_uid: str) -> None:
         for r, e in enumerate(self.entries):

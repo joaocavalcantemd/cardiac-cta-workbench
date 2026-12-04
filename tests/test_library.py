@@ -254,3 +254,35 @@ def test_progress_colour_and_queue_controls(qapp, tmp_path):
     assert page.table.item(row, 12).data(Qt.UserRole) == 50.0
     assert page.table.item(row, 12).text().startswith("queued")
     win.close()
+
+
+def test_functional_tab_and_live_viewer_progress(qapp, tmp_path):
+    from PySide6.QtCore import Qt
+
+    from cardiac_cta.ui.library_page import FUNC_COLUMNS, STUDY_COLUMNS
+    from cardiac_cta.ui.main_window import MainWindow
+
+    win = MainWindow()
+    page = win.studies
+    assert "Sessions" not in STUDY_COLUMNS  # sessions are a tab only
+    assert [page.tabs.tabText(i).split(" (")[0] for i in range(page.tabs.count())] == \
+        ["Series", "Sessions", "Functional series", "Batch"]
+    lib = Library()
+    catalogue(_studies(tmp_path), lib)
+    page.library = lib
+    page.refresh()
+    entry = next(e for e in page.entries if e.multiphase)
+    assert page.func_table.rowCount() == sum(len(e.multiphase) for e in page.entries) == 1
+    col = FUNC_COLUMNS.index("4D analysis")
+    assert page.func_table.item(0, col).text() == "not analysed"
+    row = page.entries.index(entry)
+    assert page.table.item(row, STUDY_COLUMNS.index("4D analysis")).text() == "–"
+    # a 4D segmentation running in the viewer shows live on both lists
+    live = {"study_uid": entry.study_uid, "series_uid": entry.multiphase[0].series_uid, "done": 3, "n": 6,
+            "running": True, "label": "40%"}
+    win.fourd.live_progress = lambda: live
+    win.fourd.progressChanged.emit(entry.study_uid)
+    item = page.table.item(row, STUDY_COLUMNS.index("4D analysis"))
+    assert item.data(Qt.UserRole) == 50.0 and item.text().startswith("segmenting in viewer")
+    assert page.func_table.item(0, col).data(Qt.UserRole) == 50.0
+    win.close()

@@ -35,6 +35,13 @@ Read each request literally, and check the wording when a control is described.
 ## 3. Bugs and their fixes
 
 ### Crashes and data
+- **The study list showed no progress while a 4D segmentation ran in the viewer** (2026-12-04).
+  - Cause: the *4D analysis* column was filled only when the Studies page was shown and on batch events. The viewer's own 4D run never told the list.
+  - So a study opened from the list and then left on the Studies page showed "–; –" until the next page switch.
+  - The bar also followed the series with the most phases, even when another series of the same study was the one being analysed.
+  - Fix: `FourDPanel.progressChanged` is sent at each phase start, finish and stop. The page reads `live_progress()` from the panel, and the bar follows the series with the most phases done.
+  - Lesson: every producer of progress (viewer, batch, CLI) must drive every place that shows it. Test with a running job, not only finished results.
+- **"–; –" in the 4D column**: placeholders of series that were never analysed were joined together. Leave them out of the join.
 - **Access violation when opening a 4D cine whose heart filled the field of view.**
   - Cause: `np.ascontiguousarray(arr[box])` returned a **view** of a SimpleITK buffer that was freed later. When the crop covered the whole volume, slicing made no copy.
   - Fix: always `np.array(..., copy=True)` (`cine.build_cine`).
@@ -156,3 +163,5 @@ Read each request literally, and check the wording when a control is described.
   spectrum colours so black text reads at any %. Series that were never analysed no longer add "; –" to the label.
 - 2026-12-04: window title (and About box) end with "· Created by JC Imaging, LLC." (`version.CREATED_BY`), matching
   the style of Joao's other app.
+- 2026-12-04: "Sessions" column removed from the study table (Sessions stays a bottom tab). New bottom tab
+  "Functional series" (all multiphase series of the listed studies, with progress and results).
