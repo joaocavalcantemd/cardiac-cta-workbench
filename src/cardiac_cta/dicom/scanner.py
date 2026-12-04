@@ -389,6 +389,8 @@ def _stack_spacing_checks(records: list[DicomFileRecord]) -> tuple[float | None,
     """Return (median spacing, blocking reasons, warnings) for a single-phase stack."""
     reasons: list[str] = []
     warnings: list[str] = []
+    if len(records) < 3:
+        return None, [f"Only {len(records)} image(s) in this stack; a 3D volume needs at least 3 slices."], warnings
     ordered = sorted(records, key=lambda r: float(np.dot(slice_normal(r.image_orientation), r.image_position)))
     positions = np.array([r.image_position for r in ordered], dtype=float)
     normal = slice_normal(ordered[0].image_orientation)  # type: ignore[arg-type]
@@ -443,6 +445,9 @@ def _score(info: SeriesInfo) -> float:
         score += 1.5
     if info.phase_label or re.search(r"\d{1,3}\s?%|\d{2,4}\s?MS", desc):
         score += 1.0  # ECG-gated reconstruction (phase in % or ms)
+    pct = re.search(r"(\d{1,3})\s?%", f"{info.phase_label or ''} {desc}")
+    if pct and 65 <= int(pct.group(1)) <= 85 and "-" not in desc.split("%")[0][-6:]:
+        score += 0.6  # mid-diastolic reconstruction preferred for chamber volumes
     if any(k in f" {info.study_description.upper()} " for k in CARDIAC_WORDS):
         score += 0.3
     if info.contrast:

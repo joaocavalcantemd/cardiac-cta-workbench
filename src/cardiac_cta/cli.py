@@ -35,6 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", default="ts_heartchambers_highres", choices=sorted(MODELS_BY_ID))
     p.add_argument("--series-key", default=None)
     p.add_argument("--series-number", type=int, default=None)
+    p.add_argument("--phase", default=None, help='phase label with --series-number, e.g. "75%% R-R"')
     p.add_argument("--threads", type=int, default=0)
     p.add_argument("--list-series", action="store_true", help="only list detected series")
     p.add_argument("--propose-landmarks", action="store_true")
@@ -56,7 +57,14 @@ def main(argv: list[str]) -> int:
     if args.series_key:
         chosen = next((s for s in series if s.key == args.series_key), None)
     elif args.series_number is not None:
-        chosen = next((s for s in series if s.series_number == args.series_number and s.is_loadable), None)
+        chosen = next(
+            (
+                s
+                for s in series
+                if s.series_number == args.series_number and s.is_loadable and (args.phase is None or s.phase_label == args.phase)
+            ),
+            None,
+        )
     else:
         chosen = default_series(series)
     if chosen is None:

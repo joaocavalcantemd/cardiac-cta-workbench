@@ -49,8 +49,10 @@ class CTVolume:
 
 
 def pseudonym_for(series: SeriesInfo) -> str:
-    digest = hashlib.sha256(f"{series.study_uid}|{series.series_uid}|{series.phase_label}".encode()).hexdigest()
-    return f"S-{digest[:10]}"
+    """Non-reversible label: study part (shared by all series of the study) + series/phase part."""
+    study = hashlib.sha256(f"study|{series.study_uid}".encode()).hexdigest()[:8]
+    ser = hashlib.sha256(f"{series.series_uid}|{series.phase_label}".encode()).hexdigest()[:4]
+    return f"S-{study}-{ser}"
 
 
 def sort_records(records: list[DicomFileRecord]) -> tuple[list[DicomFileRecord], np.ndarray]:

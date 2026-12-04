@@ -166,7 +166,8 @@ def export_results(
                 "points": len(d["points_lps_mm"]),
                 "plane_centroid_lps_mm": d["plane"]["centroid_lps_mm"] if d["plane"] else None,
                 "plane_normal_lps": d["plane"]["normal_lps"] if d["plane"] else None,
-                "fit_rms_mm": d["plane"]["rms_residual_mm"] if d["plane"] else None,
+                "diameter_mm": d["plane"]["diameter_mm"] if d["plane"] else None,
+                "interface_fit_rms_mm": d["interface_fit_rms_mm"],
             }
         )
 

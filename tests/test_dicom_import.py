@@ -148,3 +148,27 @@ def test_nifti_roundtrip_preserves_geometry(tmp_path):
     np.testing.assert_allclose(back.GetOrigin(), vol.image.GetOrigin(), atol=1e-3)
     np.testing.assert_allclose(back.GetDirection(), vol.image.GetDirection(), atol=1e-5)
     np.testing.assert_allclose(back.GetSpacing(), vol.image.GetSpacing(), atol=1e-5)
+
+
+def test_tiny_phase_stack_rejected_not_crash(tmp_path):
+    # 4 one-image "phases" at the same position (like vendor derived-image series): must be refused, not crash
+    info = write_series(tmp_path, n_slices=1, phases=(1.0, 2.0, 3.0, 4.0))
+    series = scan_path(tmp_path)
+    assert series and all(not s.is_loadable for s in series)
+    assert any("at least 3 slices" in " ".join(s.reasons) for s in series)
+
+
+def test_diastolic_phase_preferred(tmp_path):
+    write_series(tmp_path / "a", description="CTA 0.6 Bv40 35%", series_number=4)
+    write_series(tmp_path / "b", description="CTA 0.6 Bv40 75%", series_number=5)
+    best = default_series(scan_path(tmp_path))
+    assert "75%" in best.description
+
+
+def test_pseudonym_shared_within_study(tmp_path):
+    from cardiac_cta.dicom.loader import pseudonym_for
+
+    write_series(tmp_path, phases=(350.0, 700.0), n_slices=10)
+    a, b = [s for s in scan_path(tmp_path) if s.is_loadable]
+    pa, pb = pseudonym_for(a), pseudonym_for(b)
+    assert pa != pb and pa.split("-")[1] == pb.split("-")[1]

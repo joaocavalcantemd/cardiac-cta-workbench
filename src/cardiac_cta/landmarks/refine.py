@@ -117,6 +117,7 @@ def propose_landmarks(labels: np.ndarray, image: sitk.Image, kinds: tuple[Landma
                 continue
             if len(ring) < 3:
                 continue
+            resid = (pts - plane.point) @ plane.normal
             proposals.append(
                 Landmark(
                     kind=spec.kind,
@@ -124,6 +125,7 @@ def propose_landmarks(labels: np.ndarray, image: sitk.Image, kinds: tuple[Landma
                     status=STATUS_PROPOSED,
                     confidence=heuristic_confidence(pts, plane),
                     label=f"{spec.name} {n}" if spec.multiple else "",
+                    interface_rms_mm=float(np.sqrt(np.mean(resid**2))),
                 )
             )
     return proposals

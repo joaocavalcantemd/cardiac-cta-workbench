@@ -108,7 +108,7 @@ def quality_flags(
             flags.append(
                 QCFlag("warning", "implausible", key, f"{s.name}: {vol:.1f} mL is outside the review range {lo:g}-{hi:g} mL.")
             )
-        frac = _largest_component_fraction(mask)
+        frac = _largest_component_fraction(mask) if key in CHAMBER_KEYS + ("HEART",) else 1.0
         if frac < 1.0 - FRAGMENT_FRACTION_WARN:
             flags.append(
                 QCFlag(

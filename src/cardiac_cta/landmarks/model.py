@@ -87,6 +87,7 @@ class Landmark:
     label: str = ""
     uid: int = field(default_factory=lambda: next(_ids))
     enabled: bool = True  # used for refinement
+    interface_rms_mm: float | None = None  # out-of-plane RMS of the mask interface a proposal was fitted to
 
     @property
     def spec(self) -> LandmarkKind:
@@ -116,6 +117,7 @@ class Landmark:
             "status": self.status,
             "confidence": None if self.confidence is None else round(float(self.confidence), 3),
             "enabled_for_refinement": self.enabled,
+            "interface_fit_rms_mm": None if self.interface_rms_mm is None else round(float(self.interface_rms_mm), 3),
             "points_lps_mm": [[round(float(v), 3) for v in p] for p in self.points_lps],
             "points_ras_mm": [[round(float(v), 3) for v in lps_to_ras(p)] for p in self.points_lps],
             "plane": None
@@ -124,7 +126,8 @@ class Landmark:
                 "centroid_lps_mm": [round(float(v), 3) for v in plane.point],
                 "normal_lps": [round(float(v), 5) for v in plane.normal],
                 "radius_mm": round(plane.radius, 2),
-                "rms_residual_mm": round(plane.rms, 3),
+                "rms_residual_mm": round(plane.rms, 3),  # of the landmark points themselves
+                "diameter_mm": round(2 * plane.radius, 1),
             },
         }
 
