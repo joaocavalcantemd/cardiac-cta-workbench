@@ -179,25 +179,42 @@ def run_all_phases(args, series) -> int:
     base = fourd.run_folder(group[0].study_uid, group[0].series_uid)
     base.mkdir(parents=True, exist_ok=True)
     print(f"Per-phase results: {base}")
-    results: list = []
+    results: list = [fourd.PhaseResult(label=info.phase_label, percent=fourd.phase_percent(info.phase_label)) for info in group]
+    percents = [r.percent for r in results]
+    manual = {k: tuple(v) for k, v in (session_store.load_fourd(base).get("manual_ed_es") or {}).items()}
+    todo = []
     for idx, info in enumerate(group):
-        pct = fourd.phase_percent(info.phase_label)
-        pr = fourd.PhaseResult(label=info.phase_label, percent=pct)
-        results.append(pr)
-        if wanted is not None and pct not in wanted:
+        pr = results[idx]
+        if wanted is not None and pr.percent not in wanted:
             pr.status = "skipped"
             _event(event="phase", i=idx, n=len(group), label=info.phase_label, status="skipped")
             continue
-        pdir = fourd.phase_dir(base, pct, idx)
-        pdir.mkdir(exist_ok=True)
-        cached = pdir / "phase_result.json"
+        cached = fourd.phase_dir(base, pr.percent, idx) / "phase_result.json"
         if cached.exists():
-            results[-1] = fourd.PhaseResult(**json.loads(cached.read_text(encoding="utf-8")))
+            results[idx] = fourd.PhaseResult(**json.loads(cached.read_text(encoding="utf-8")))
             print(f"{info.phase_label}: cached")
             _event(event="phase", i=idx, n=len(group), label=info.phase_label, status="cached",
-                   LV=results[-1].volumes.get("LV"))
+                   LV=results[idx].volumes.get("LV"))
             continue
-        _event(event="phase_start", i=idx, n=len(group), label=info.phase_label)
+        todo.append(idx)
+
+    def provisional() -> None:
+        """EF etc. as soon as the analysed phases cover the cycle (ED / ES-first order makes this early)."""
+        if fourd.coverage_check(results)[0] and todo:
+            fns = {k: fourd.ventricular_function(results, k, *manual.get(k, (None, None))) for k in fourd.VENTRICLES}
+            _event(event="function", provisional=True, summary=fourd.function_summary(results, fns))
+
+    provisional()
+    while todo:
+        # ED / ES first: the phases that decide EDV / ESV / EF, then the rest of the cycle
+        done_vols = {i: r.volumes for i, r in enumerate(results) if r.status == "done"}
+        idx = fourd.next_phase(percents, todo, done_vols)
+        todo.remove(idx)
+        info, pr = group[idx], results[idx]
+        pdir = fourd.phase_dir(base, pr.percent, idx)
+        pdir.mkdir(exist_ok=True)
+        cached = pdir / "phase_result.json"
+        _event(event="phase_start", i=idx, n=len(group), label=info.phase_label, remaining=len(todo) + 1)
         t0 = time.time()
         vol = load_series(info)
         code, out_path, seconds, events = _run_worker(vol.image, pdir, spec, args.threads, args.device)
@@ -217,9 +234,9 @@ def run_all_phases(args, series) -> int:
         print(f"{info.phase_label}: LV {pr.volumes.get('LV')} RV {pr.volumes.get('RV')} mL "
               f"({pr.seconds:.0f} s inference, {pr.message})", flush=True)
         _event(event="phase", i=idx, n=len(group), label=info.phase_label, status="done", LV=pr.volumes.get("LV"),
-               device=done.get("device"))
+               device=done.get("device"), seconds=round(time.time() - t0, 1))
+        provisional()
     # Keep the user's earlier ED / ES choices (saved 4D session) when re-running
-    manual = {k: tuple(v) for k, v in (session_store.load_fourd(base).get("manual_ed_es") or {}).items()}
     functions = {k: fourd.ventricular_function(results, k, *manual.get(k, (None, None))) for k in fourd.VENTRICLES}
     summary = fourd.function_summary(results, functions)
     old = session_store.load_fourd(base)

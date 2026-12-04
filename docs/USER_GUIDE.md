@@ -82,6 +82,18 @@ Phases already analysed are reused. Exports go to one folder per study under the
 curve and phases and correct them if needed. Headless equivalent: `--analyze <study> --all-phases --out <folder>`
 (the functional series is chosen automatically unless `--series-uid` / `--series-number` is given).
 
+**ED / ES first.** Phases are not segmented in cycle order: the phases nearest 0 %, 35 %, 90 %, 70 % and 20 % R-R
+go first, then the neighbours of the current largest and smallest volumes, then the rest. EF, volumes and the
+regurgitant volume therefore appear after about five phases (marked *provisional* until every phase is done) and
+are refined as the remaining phases fill in. The same order is used in the viewer's 4D tab.
+
+**Queue.** Studies can be added while the batch runs. Above the table: what is running (study, phase n/m) and the
+estimated time left (median of the recent phase times × phases still to do). Select a row and use *Pause / resume*
+(a running study stops; finished phases are kept and reused when it is resumed), *Cancel*, *Move up* / *Move down*.
+
+**Progress on the study list.** The *4D analysis* column shows a bar with the % of phases segmented, coloured from
+red (0 %) through amber to green (100 %), live while the batch runs.
+
 ## 4. Viewing (MPR)
 
 Default layout: four equal quadrants, axial and sagittal on top, coronal and 3D below (*Layout* → *1 × 3 MPR* for

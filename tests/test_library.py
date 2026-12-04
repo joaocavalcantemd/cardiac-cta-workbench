@@ -116,6 +116,9 @@ def test_cli_batch_finds_functional_series_and_saves_session(tmp_path, capsys, m
     events = [json.loads(line[8:]) for line in capsys.readouterr().out.splitlines() if line.startswith("@@BATCH ")]
     assert events[0]["event"] == "series" and events[0]["n_phases"] == 6
     assert sum(e.get("status") == "done" for e in events if e["event"] == "phase") == 6
+    starts = [e["i"] for e in events if e["event"] == "phase_start"]
+    assert sorted(starts) == list(range(6))  # no % R-R labels here: plain order (ED / ES first is in test_fourd)
+    assert any(e["event"] == "function" and e.get("provisional") for e in events)  # early EF before all phases
     fn = events[-1]
     assert fn["event"] == "function" and fn["summary"]["LV"]["EF"] > 0 and "LV_mass_g" in fn["summary"]
     [rec] = session_store.sessions_for_study("1.2.3.100")
@@ -210,3 +213,44 @@ def test_only_ct_studies_listed_and_remove(tmp_path):
     assert lib.purge_non_ct() == 1 and set(Library(tmp_path / "library.json").studies) == {"1.2.3.100"}
     assert lib.remove(["1.2.3.100"]) == 1 and not Library(tmp_path / "library.json").studies
     assert (root / "study_a").exists()  # files are untouched
+
+
+def test_progress_colour_and_queue_controls(qapp, tmp_path):
+    from cardiac_cta.ui.library_page import progress_color
+    from cardiac_cta.ui.main_window import MainWindow
+
+    red, mid, green = progress_color(0), progress_color(0.5), progress_color(1)
+    assert red.red() > red.green() and green.green() > green.red() and mid.red() > 100 and mid.green() > 100
+    win = MainWindow()
+    page = win.studies
+    root = _studies(tmp_path)
+    lib = Library()
+    catalogue(root, lib)
+    page.library = lib
+    page.refresh()
+    b = page.batch
+    entry = next(e for e in page.entries if e.multiphase)
+    for k in range(3):
+        b.jobs.append({"study_uid": f"u{k}", "entry": entry, "series_uid": None, "status": "queued", "series": f"s{k}",
+                       "n": 10, "done": k, "summary": {}, "t0": None, "seconds": None, "message": ""})
+    b._render()
+    assert "3 studies in the queue" in b.queue_label.text()
+    assert b.eta_seconds() == (10 + 9 + 8) * 55.0
+    b.table.selectRow(2)
+    b.move_selected(-1)
+    assert [j["series"] for j in b.jobs] == ["s0", "s2", "s1"]
+    b.table.selectRow(0)
+    b.cancel_selected()
+    assert b.jobs[0]["status"] == "cancelled"
+    b.table.selectRow(1)
+    b.pause_selected()
+    assert b.jobs[1]["status"] == "paused"
+    # live % bar on the study list for a study in the batch
+    b.jobs[2].update(study_uid=entry.study_uid, done=5)
+    page.update_progress(entry.study_uid)
+    row = page.entries.index(entry)
+    from PySide6.QtCore import Qt
+
+    assert page.table.item(row, 12).data(Qt.UserRole) == 50.0
+    assert page.table.item(row, 12).text().startswith("queued")
+    win.close()

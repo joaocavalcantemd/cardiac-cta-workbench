@@ -106,6 +106,35 @@ def default_phase_selection(percents: list[float | None], step: float = DEFAULT_
     return chosen if len(chosen) >= MIN_PHASES_FOR_FUNCTION else list(range(len(percents)))
 
 
+# Usual end-diastole (~0 / 90-95 %) and end-systole (~30-40 %) of the R-R interval, plus mid-diastole, so that the
+# first 5 phases already cover the cycle (>= 60 %) and give a provisional EF.
+PRIORITY_PERCENTS = (0.0, 35.0, 90.0, 70.0, 20.0)
+
+
+def next_phase(percents: list[float | None], todo: list[int], done_volumes: dict[int, dict[str, float]]) -> int:
+    """ED / ES first: the next phase to segment.
+
+    1. phases nearest the usual ED / ES / mid-diastole positions (``PRIORITY_PERCENTS``);
+    2. the unanalysed neighbours of the current largest / smallest LV and RV volumes (refines ED and ES);
+    3. the rest, in cycle order.
+    Without % R-R labels the phases are simply taken in order."""
+    if not todo:
+        raise ValueError("nothing left to do")
+    if any(p is None for p in percents):
+        return min(todo)
+    analysed = [i for i in range(len(percents)) if i not in todo]
+    for target in PRIORITY_PERCENTS:
+        best = min(range(len(percents)), key=lambda i: abs(percents[i] - target))
+        if best in todo:
+            return best
+    for k in VENTRICLES:
+        vols = {i: v[k] for i, v in done_volumes.items() if v.get(k)}
+        for j in neighbours_of_extremes(percents, analysed, vols):
+            if j in todo:
+                return j
+    return min(todo, key=lambda i: percents[i])
+
+
 def neighbours_of_extremes(percents: list[float], analysed: list[int], volumes: dict[int, float]) -> list[int]:
     """Unanalysed phases adjacent to the current maximum and minimum (to refine ED / ES after a coarse pass)."""
     if not volumes:

@@ -32,6 +32,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSplitter,
+    QStyle,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -86,6 +88,42 @@ def make_thumbnail(path: str, badge: str = "") -> QImage | None:
         p.drawText(q.width() - w + 2, 15, badge)
         p.end()
     return q
+
+
+def progress_color(fraction: float) -> QColor:
+    """Spectrum for 0-100 %: red, orange, amber, yellow-green, green (readable on the dark theme)."""
+    f = max(0.0, min(1.0, fraction))
+    return QColor.fromHsvF(f * 0.33, 0.78, 0.80)
+
+
+class ProgressDelegate(QStyledItemDelegate):
+    """Draws a coloured progress bar with the % behind the cell text (cells whose UserRole holds 0-100)."""
+
+    def paint(self, painter, option, index) -> None:
+        pct = index.data(Qt.UserRole)
+        if pct is None:
+            super().paint(painter, option, index)
+            return
+        painter.save()
+        r = option.rect.adjusted(2, 3, -2, -3)
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(option.rect, option.palette.highlight())
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(40, 44, 52))
+        painter.drawRoundedRect(r, 4, 4)
+        if pct > 0:
+            fill = r.adjusted(0, 0, -int(r.width() * (1 - pct / 100.0)), 0)
+            painter.setBrush(progress_color(pct / 100.0))
+            painter.drawRoundedRect(fill, 4, 4)
+        text = f"{pct:.0f}%"
+        extra = index.data(Qt.DisplayRole) or ""
+        if extra and extra != "–":
+            text += f" · {extra}"
+        painter.setPen(QColor(0, 0, 0, 160))
+        painter.drawText(r.adjusted(7, 1, 0, 1), Qt.AlignVCenter | Qt.AlignLeft, text)
+        painter.setPen(QColor(255, 255, 255))
+        painter.drawText(r.adjusted(6, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, text)
+        painter.restore()
 
 
 class StudiesPage(QWidget):
@@ -172,6 +210,7 @@ class StudiesPage(QWidget):
         self.table.setColumnWidth(STUDY_COLUMNS.index("Description"), 220)
         hh.setSectionResizeMode(STUDY_COLUMNS.index("4D analysis"), QHeaderView.Stretch)
         self.table.setWordWrap(False)
+        self.table.setItemDelegateForColumn(STUDY_COLUMNS.index("4D analysis"), ProgressDelegate(self.table))
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.cellDoubleClicked.connect(lambda r, _c: self.open_row(r))
         self.table.setContextMenuPolicy(Qt.ActionsContextMenu)
@@ -261,6 +300,10 @@ class StudiesPage(QWidget):
                 if c in (8, 9, 13):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if c == STUDY_COLUMNS.index("4D analysis"):
+                    pct = self.progress_of(e, status)
+                    item.setData(Qt.UserRole, pct)
+                    if pct is not None:
+                        item.setText(self.progress_text(e, status))
                     states = {s.state for s in status}
                     if "done" in states:
                         item.setForeground(QColor(70, 200, 110))
@@ -274,6 +317,37 @@ class StudiesPage(QWidget):
                 self.table.selectRow(r)
         if self.entries and not self._selected_rows():
             self.table.selectRow(0)
+
+    def progress_of(self, e: StudyEntry, status=None) -> float | None:
+        """% of the functional series' phases segmented (live for a study in the batch); None when not started."""
+        job = self.batch.job_for(e.study_uid)
+        if job is not None and job["n"]:
+            return 100.0 * job["done"] / job["n"]
+        status = fourd_status(e) if status is None else status
+        best = max(status, key=lambda st: st.n_phases, default=None)
+        if best is None or best.n_done == 0:
+            return None
+        return 100.0 * best.n_done / max(best.n_phases, 1)
+
+    def progress_text(self, e: StudyEntry, status) -> str:
+        job = self.batch.job_for(e.study_uid)
+        if job is not None and job["status"] in ("queued", "running", "paused"):
+            word = {"queued": "queued", "running": "segmenting", "paused": "paused"}[job["status"]]
+            ef = ((job["summary"] or {}).get("LV") or {}).get("EF")
+            return word + (f" · LV EF {ef:.0f}% (provisional)" if ef is not None and job["status"] == "running" else "")
+        return "; ".join(s.text() for s in status)
+
+    def update_progress(self, study_uid: str) -> None:
+        """Live update of one row's progress bar (called by the batch on every phase)."""
+        col = STUDY_COLUMNS.index("4D analysis")
+        for r, e in enumerate(self.entries):
+            if e.study_uid == study_uid:
+                item = self.table.item(r, col)
+                if item is not None:
+                    status = fourd_status(e)
+                    item.setData(Qt.UserRole, self.progress_of(e, status))
+                    item.setText(self.progress_text(e, status))
+                return
 
     def select_study(self, study_uid: str) -> None:
         for r, e in enumerate(self.entries):
@@ -506,6 +580,23 @@ class BatchRunner(QWidget):
         self.open_button.clicked.connect(self.open_selected)
         row.addWidget(self.open_button)
         lay.addLayout(row)
+        row2 = QHBoxLayout()
+        self.queue_label = QLabel("Queue empty.")
+        self.queue_label.setStyleSheet("font-weight:bold")
+        row2.addWidget(self.queue_label, 1)
+        for text, fn, tip in (
+            ("Pause / resume", self.pause_selected, "Pause the selected study (a running one stops after saving the "
+                                                    "finished phases) or put it back in the queue"),
+            ("Cancel", self.cancel_selected, "Take the selected study out of the queue (finished phases are kept)"),
+            ("Move up", lambda: self.move_selected(-1), "Run the selected study earlier"),
+            ("Move down", lambda: self.move_selected(1), "Run the selected study later"),
+        ):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            row2.addWidget(b)
+        lay.addLayout(row2)
+        self._phase_secs: list[float] = []
         self.table = QTableWidget(0, len(BATCH_COLUMNS))
         self.table.setHorizontalHeaderLabels(BATCH_COLUMNS)
         self.table.verticalHeader().setVisible(False)
@@ -537,12 +628,74 @@ class BatchRunner(QWidget):
             self.host.settings.setValue("batch_dir", path)
             self._update_out_label()
 
+    def job_for(self, study_uid: str) -> dict | None:
+        """The latest batch job of a study (None if it was never queued in this session)."""
+        return next((j for j in reversed(self.jobs) if j["study_uid"] == study_uid), None)
+
+    def _selected_job(self) -> dict | None:
+        r = self.table.currentRow()
+        return self.jobs[r] if 0 <= r < len(self.jobs) else None
+
+    def pause_selected(self) -> None:
+        j = self._selected_job()
+        if j is None:
+            return
+        if j["status"] == "running":
+            j["_interrupt"] = "paused"
+            self.proc.kill()
+        elif j["status"] == "queued":
+            j["status"] = "paused"
+        elif j["status"] in ("paused", "cancelled", "failed", "partial"):
+            j["status"], j["message"] = "queued", ""
+            if not self.is_running():
+                self.start()
+        self._render()
+        self.page.update_progress(j["study_uid"])
+
+    def cancel_selected(self) -> None:
+        j = self._selected_job()
+        if j is None:
+            return
+        if j["status"] == "running":
+            j["_interrupt"] = "cancelled"
+            self.proc.kill()
+        elif j["status"] in ("queued", "paused"):
+            j["status"] = "cancelled"
+        self._render()
+        self.page.update_progress(j["study_uid"])
+
+    def move_selected(self, step: int) -> None:
+        r = self.table.currentRow()
+        t = r + step
+        if not (0 <= r < len(self.jobs)) or not (0 <= t < len(self.jobs)):
+            return
+        self.jobs[r], self.jobs[t] = self.jobs[t], self.jobs[r]
+        self._render()
+        self.table.selectRow(t)
+
+    def eta_seconds(self) -> float:
+        per_phase = float(np.median(self._phase_secs[-10:])) if self._phase_secs else 55.0
+        left = sum(max(j["n"] - j["done"], 0) for j in self.jobs if j["status"] in ("queued", "running"))
+        return left * per_phase
+
+    def _update_queue_label(self) -> None:
+        active = [j for j in self.jobs if j["status"] in ("queued", "running")]
+        if not active:
+            n_done = sum(j["status"] in ("done", "partial") for j in self.jobs)
+            self.queue_label.setText(f"Queue empty · {n_done} finished" if self.jobs else "Queue empty.")
+            return
+        cur = self.current
+        eta = self.eta_seconds()
+        now = f"now {cur['series']} phase {cur['done'] + 1}/{cur['n']} ({cur.get('phase_label', '')})" if cur else ""
+        self.queue_label.setText(f"{len(active)} stud{'y' if len(active) == 1 else 'ies'} in the queue · {now} · "
+                                 f"about {int(eta // 60)} min left")
+
     def is_running(self) -> bool:
         return self.proc is not None and self.proc.state() != QProcess.NotRunning
 
     # ------------------------------------------------------------------ queue
     def add(self, entries: list[StudyEntry]) -> None:
-        queued = {j["study_uid"] for j in self.jobs if j["status"] in ("queued", "running")}
+        queued = {j["study_uid"] for j in self.jobs if j["status"] in ("queued", "running", "paused")}
         for e in entries:
             if e.study_uid in queued:
                 continue
@@ -554,6 +707,8 @@ class BatchRunner(QWidget):
                 "series": f"#{mp.number} {mp.description}" if mp else "", "n": mp.n_phases if mp else 0,
                 "done": 0, "summary": {}, "t0": None, "seconds": None, "message": "",
             })
+            st = next((x for x in fourd_status(e) if x.series_uid == uid), None)
+            self.jobs[-1]["done"] = st.n_done if st else 0  # saved phases are reused, not segmented again
         self._render()
         if not self.is_running():
             self.start()
@@ -612,6 +767,8 @@ class BatchRunner(QWidget):
             args += ["--threads", str(threads)]
         cmd = totalseg.cli_command(*args)
         self.current = job
+        st = next((x for x in fourd_status(e) if x.series_uid == job["series_uid"]), None)
+        job["done"] = st.n_done if st else 0
         job["status"], job["t0"] = "running", time.time()
         self._render()
         self.proc = QProcess(self)
@@ -653,26 +810,35 @@ class BatchRunner(QWidget):
             job["n"] = ev.get("n_phases", job["n"])
         elif kind == "phase_start":
             job["message"] = f"segmenting {ev.get('label', '')}"
+            job["phase_label"] = ev.get("label", "")
             self.host.seg_progress.stage(f"{ev.get('label', '')} ({job['done'] + 1}/{job['n']})",
                                          int(100 * job["done"] / max(job["n"], 1)))
         elif kind == "phase":
-            if ev.get("status") in ("done", "cached"):
-                job["done"] += 1
+            if ev.get("status") == "done":
+                job["done"] = min(job["n"], job["done"] + 1)
+                if ev.get("seconds"):
+                    self._phase_secs.append(float(ev["seconds"]))
             elif ev.get("status") == "failed":
                 job["message"] = f"{ev.get('label')}: {ev.get('text', '')[:80]}"
         elif kind == "function":
             job["summary"] = ev.get("summary") or {}
-            job["run_dir"] = ev.get("run_dir")
+            job["provisional"] = bool(ev.get("provisional"))
+            if ev.get("run_dir"):
+                job["run_dir"] = ev.get("run_dir")
         elif kind == "error":
             job["message"] = ev.get("text", "")
         self._render()
+        self.page.update_progress(job["study_uid"])
 
     def _finished(self, code: int, _status=None) -> None:
         job = self.current
         if job is not None:
             job["seconds"] = time.time() - (job["t0"] or time.time())
             s = job["summary"]
-            if code == 0 and s:
+            interrupt = job.pop("_interrupt", None)
+            if interrupt:
+                job["status"], job["message"] = interrupt, f"{interrupt} by user; finished phases kept"
+            elif code == 0 and s:
                 job["status"] = "done" if s.get("n_done") == s.get("n_phases") else "partial"
             else:
                 job["status"] = "failed"
@@ -683,7 +849,7 @@ class BatchRunner(QWidget):
                 (Path(job["out"]) / "batch_log.txt").write_text("\n".join(self._log), encoding="utf-8")
             except OSError:
                 pass
-            self.host.seg_progress.finish(job["status"] != "failed", f"{job['status']}: {job['series']}",
+            self.host.seg_progress.finish(job["status"] not in ("failed",), f"{job['status']}: {job['series']}",
                                           last=not any(j["status"] == "queued" for j in self.jobs))
         self._render()
         self.page.refresh()
@@ -696,7 +862,7 @@ class BatchRunner(QWidget):
         mass = (s.get("LV_mass_g") or {}).get("at_ed")
         status = j["status"]
         if status == "running":
-            status = f"running {j['done']}/{j['n']}"
+            status = f"running {j['done']}/{j['n']}" + (" · EF provisional" if j.get("provisional") and s else "")
         elif j["message"] and status in ("failed", "partial"):
             status += f": {j['message']}"
 
@@ -714,7 +880,8 @@ class BatchRunner(QWidget):
 
     def _render(self) -> None:
         self.table.setRowCount(len(self.jobs))
-        colors = {"done": QColor(70, 200, 110), "partial": QColor(230, 170, 60), "failed": QColor(220, 90, 90)}
+        colors = {"done": QColor(70, 200, 110), "partial": QColor(230, 170, 60), "failed": QColor(220, 90, 90),
+                  "paused": QColor(150, 160, 175), "cancelled": QColor(150, 160, 175)}
         for r, j in enumerate(self.jobs):
             for c, v in enumerate(self._row_values(j)):
                 item = QTableWidgetItem(v)
@@ -726,6 +893,7 @@ class BatchRunner(QWidget):
                         item.setForeground(colors[key])
                     item.setToolTip(j["message"])
                 self.table.setItem(r, c, item)
+        self._update_queue_label()
         n_done = sum(j["status"] in ("done", "partial") for j in self.jobs)
         self.page.tabs.setTabText(self.page.tabs.indexOf(self), f"Batch ({n_done}/{len(self.jobs)})" if self.jobs else "Batch")
 

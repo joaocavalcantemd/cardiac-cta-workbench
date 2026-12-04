@@ -1,3 +1,4 @@
+import math
 """Multiphase (4D) logic: phase grouping, ED/ES selection, function and coverage rules."""
 
 import json
@@ -297,3 +298,21 @@ def test_fourd_panel_runs_all_phases_with_stub_worker(qapp, tmp_path, monkeypatc
     for v in win.views.values():
         assert not v.grab().isNull()  # placeholders paint without a volume
     win.close()
+
+
+def test_next_phase_does_ed_es_first():
+    from cardiac_cta import fourd
+
+    percents = [float(p) for p in range(0, 100, 5)]  # 20 phases
+    todo = list(range(20))
+    order, vols = [], {}
+    while todo:
+        i = fourd.next_phase(percents, todo, vols)
+        order.append(i)
+        todo.remove(i)
+        lv = 150 - 60 * math.sin(math.pi * percents[i] / 70) if percents[i] <= 70 else 150
+        vols[i] = {"LV": lv, "RV": lv * 1.1}
+    assert [percents[i] for i in order[:5]] == [0, 35, 90, 70, 20]
+    assert sorted(order) == list(range(20))
+    # without % R-R labels: plain order
+    assert fourd.next_phase([None, None, None], [1, 2], {}) == 1

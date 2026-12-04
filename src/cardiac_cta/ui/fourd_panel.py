@@ -501,7 +501,10 @@ class FourDPanel(QWidget):
             self._refresh()
             self.save_session()
             return
-        i = self.queue.pop(0)
+        # ED / ES first: the phases that decide EDV / ESV / EF, then the rest of the cycle
+        done_vols = {n: p.volumes for n, p in enumerate(self.phases) if p.status == "done"}
+        i = fourd.next_phase([p.percent for p in self.phases], self.queue, done_vols)
+        self.queue.remove(i)
         pr = self.phases[i]
         pr.status = "running"
         self.current_index = i
