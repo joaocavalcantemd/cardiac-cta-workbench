@@ -12,6 +12,8 @@ import os
 import shutil
 import tempfile
 import zipfile
+import hashlib
+import pickle
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +25,8 @@ from pydicom.errors import InvalidDicomError
 
 from cardiac_cta.errors import DicomImportError
 from cardiac_cta.logging_config import get_logger
+
+SCAN_CACHE_VERSION = 1
 
 log = get_logger("dicom.scanner")
 
@@ -529,6 +533,47 @@ def build_series(records: list[DicomFileRecord]) -> list[SeriesInfo]:
     return result
 
 
+def _scan_cache_file(root: Path) -> Path:
+    from cardiac_cta.paths import app_data_dir
+
+    key = hashlib.sha256(str(Path(root).resolve()).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return app_data_dir() / "scan_cache" / f"{key}.pkl"
+
+
+def _load_scan_cache(root: Path) -> dict:
+    """Header records of a previous scan of the same folder (local only; files re-read when size or time changed)."""
+    path = _scan_cache_file(root)
+    try:
+        with open(path, "rb") as fh:
+            data = pickle.load(fh)
+        return data if isinstance(data, dict) and data.get("_version") == SCAN_CACHE_VERSION else {}
+    except Exception:  # noqa: BLE001 - a missing or stale cache just means a full scan
+        return {}
+
+
+def _save_scan_cache(root: Path, entries: dict) -> None:
+    path = _scan_cache_file(root)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "wb") as fh:
+            pickle.dump({"_version": SCAN_CACHE_VERSION, **entries}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp, path)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not write the scan cache: %s", exc)
+
+
+def clear_scan_cache() -> int:
+    from cardiac_cta.paths import app_data_dir
+
+    folder = app_data_dir() / "scan_cache"
+    n = 0
+    for f in folder.glob("*.pkl") if folder.exists() else []:
+        f.unlink(missing_ok=True)
+        n += 1
+    return n
+
+
 def scan_path(
     path: str | Path,
     progress: Callable[[int, int], None] | None = None,
@@ -546,14 +591,32 @@ def scan_path(
     if not files:
         raise DicomImportError("No files were found.")
     records: list[DicomFileRecord] = []
+    cache = _load_scan_cache(root)
+    fresh: dict[str, tuple] = {}
+    reused = 0
     for idx, f in enumerate(files):
         if cancelled and cancelled():
             raise DicomImportError("Import cancelled.")
-        rec = read_record(f)
+        try:
+            st = f.stat()
+            stamp = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            stamp = None
+        hit = cache.get(str(f))
+        if stamp is not None and hit is not None and hit[0] == stamp:
+            rec = hit[1]
+            reused += 1
+        else:
+            rec = read_record(f)
+        if stamp is not None:
+            fresh[str(f)] = (stamp, rec)
         if rec is not None:
             records.append(rec)
         if progress and (idx % 25 == 0 or idx == len(files) - 1):
             progress(idx + 1, len(files))
+    _save_scan_cache(root, fresh)
+    if reused:
+        log.info("Scan cache: %d of %d files unchanged since the last scan", reused, len(files))
     if not records:
         raise DicomImportError(f"None of the {len(files)} files is a readable DICOM image.")
     series = build_series(records)

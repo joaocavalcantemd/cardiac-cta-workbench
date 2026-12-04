@@ -1454,6 +1454,9 @@ class MainWindow(QMainWindow):
         ) == QMessageBox.Yes:
             for p in runs:
                 shutil.rmtree(p, ignore_errors=True)
+            from cardiac_cta.dicom.scanner import clear_scan_cache
+
+            clear_scan_cache()  # cached DICOM header index (may hold identifiers) goes too
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self.worker is not None and self.worker.is_running():

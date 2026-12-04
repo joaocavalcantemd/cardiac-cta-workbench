@@ -172,3 +172,23 @@ def test_pseudonym_shared_within_study(tmp_path):
     a, b = [s for s in scan_path(tmp_path) if s.is_loadable]
     pa, pb = pseudonym_for(a), pseudonym_for(b)
     assert pa != pb and pa.split("-")[1] == pb.split("-")[1]
+
+
+def test_rescan_uses_header_cache(tmp_path, monkeypatch):
+    from cardiac_cta.dicom import scanner
+
+    write_series(tmp_path / "s", n_slices=12)
+    first = scanner.scan_path(tmp_path / "s")
+    calls = []
+    real = scanner.read_record
+    monkeypatch.setattr(scanner, "read_record", lambda p: calls.append(p) or real(p))
+    second = scanner.scan_path(tmp_path / "s")
+    assert calls == []  # nothing re-read
+    assert [s.key for s in first] == [s.key for s in second] and second[0].n_slices == 12
+    # a changed file is re-read
+    f = sorted(p for p in (tmp_path / "s").rglob("*") if p.is_file())[0]
+    import os
+    os.utime(f, ns=(f.stat().st_atime_ns, f.stat().st_mtime_ns + 10_000_000_000))
+    scanner.scan_path(tmp_path / "s")
+    assert calls == [f]
+    assert scanner.clear_scan_cache() == 1
