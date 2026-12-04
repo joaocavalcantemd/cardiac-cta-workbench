@@ -35,6 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", default="ts_heartchambers_highres", choices=sorted(MODELS_BY_ID))
     p.add_argument("--series-key", default=None)
     p.add_argument("--series-number", type=int, default=None)
+    p.add_argument("--series-uid", default=None, help="4D: the multiphase series to analyse (default: the one with most phases)")
     p.add_argument("--phase", default=None, help='phase label with --series-number, e.g. "75%% R-R"')
     p.add_argument("--threads", type=int, default=0)
     p.add_argument("--device", default="auto", choices=["auto", "gpu", "cpu"])
@@ -147,15 +148,29 @@ def _run_worker(ct_image: sitk.Image, run_dir: Path, spec, threads: int, device:
     return proc.returncode, out_path, time.time() - t1, events
 
 
+def _event(**kw) -> None:
+    """Machine-readable progress for the batch runner (one JSON object per line)."""
+    print("@@BATCH " + json.dumps(kw, default=str), flush=True)
+
+
 def run_all_phases(args, series) -> int:
     """Segment each phase of one multiphase series, refine with annular planes, then compute LV/RV function."""
-    from cardiac_cta import fourd
+    from cardiac_cta import fourd, session_store
 
     groups = fourd.multiphase_groups(series)
-    group = next((g for g in groups.values() if g[0].series_number == args.series_number), None)
+    if args.series_uid:
+        group = groups.get(args.series_uid)
+    elif args.series_number is not None:
+        group = next((g for g in groups.values() if g[0].series_number == args.series_number), None)
+    else:
+        uid = fourd.functional_group(groups)
+        group = groups.get(uid) if uid else None
     if group is None:
-        print("No multiphase series with that number.")
+        print("No multiphase (functional) series found." if not groups else "No multiphase series with that number.")
+        _event(event="error", text="No multiphase (functional) series found in this study.")
         return 2
+    _event(event="series", series_uid=group[0].series_uid, number=group[0].series_number,
+           description=group[0].description, n_phases=len(group))
     wanted = None if not args.phases else {float(x) for x in args.phases.split(",")}
     spec = MODELS_BY_ID[args.model]
     out = Path(args.out)
@@ -171,6 +186,7 @@ def run_all_phases(args, series) -> int:
         results.append(pr)
         if wanted is not None and pct not in wanted:
             pr.status = "skipped"
+            _event(event="phase", i=idx, n=len(group), label=info.phase_label, status="skipped")
             continue
         pdir = fourd.phase_dir(base, pct, idx)
         pdir.mkdir(exist_ok=True)
@@ -178,7 +194,10 @@ def run_all_phases(args, series) -> int:
         if cached.exists():
             results[-1] = fourd.PhaseResult(**json.loads(cached.read_text(encoding="utf-8")))
             print(f"{info.phase_label}: cached")
+            _event(event="phase", i=idx, n=len(group), label=info.phase_label, status="cached",
+                   LV=results[-1].volumes.get("LV"))
             continue
+        _event(event="phase_start", i=idx, n=len(group), label=info.phase_label)
         t0 = time.time()
         vol = load_series(info)
         code, out_path, seconds, events = _run_worker(vol.image, pdir, spec, args.threads, args.device)
@@ -186,6 +205,7 @@ def run_all_phases(args, series) -> int:
         if code != 0 or not out_path.exists():
             pr.status, pr.message = "failed", next((e.get("text") for e in events if e.get("event") == "error"), f"exit {code}")
             print(f"{info.phase_label}: FAILED {pr.message}")
+            _event(event="phase", i=idx, n=len(group), label=info.phase_label, status="failed", text=pr.message)
             continue
         ai, refined, landmarks, _steps = fourd.postprocess_phase(out_path, vol.image, spec, {"inference_seconds": round(seconds, 1)})
         fourd.fill_phase_result(pr, ai, refined, landmarks)
@@ -196,7 +216,20 @@ def run_all_phases(args, series) -> int:
         cached.write_text(json.dumps(fourd.asdict(pr), indent=2), encoding="utf-8")
         print(f"{info.phase_label}: LV {pr.volumes.get('LV')} RV {pr.volumes.get('RV')} mL "
               f"({pr.seconds:.0f} s inference, {pr.message})", flush=True)
-    functions = {k: fourd.ventricular_function(results, k) for k in fourd.VENTRICLES}
+        _event(event="phase", i=idx, n=len(group), label=info.phase_label, status="done", LV=pr.volumes.get("LV"),
+               device=done.get("device"))
+    # Keep the user's earlier ED / ES choices (saved 4D session) when re-running
+    manual = {k: tuple(v) for k, v in (session_store.load_fourd(base).get("manual_ed_es") or {}).items()}
+    functions = {k: fourd.ventricular_function(results, k, *manual.get(k, (None, None))) for k in fourd.VENTRICLES}
+    summary = fourd.function_summary(results, functions)
+    old = session_store.load_fourd(base)
+    session_store.save_fourd(
+        base, study_uid=group[0].study_uid, series_uid=group[0].series_uid, source_path=args.analyze,
+        series_number=group[0].series_number, description=group[0].description,
+        manual={k: manual.get(k, (None, None)) for k in fourd.VENTRICLES}, edited_phases=old.get("edited_phases", []),
+        summary=summary,
+    )
+    _event(event="function", summary=summary, run_dir=str(base), out=str(out))
     ok, why = fourd.coverage_check(results)
     fourd.save_fourd(out, results, functions, {"series": group[0].display_name(), "model": spec.id})
     for k, f in functions.items():

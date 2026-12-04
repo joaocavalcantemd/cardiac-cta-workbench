@@ -41,6 +41,47 @@ Status values shown: *Model unavailable*, *Licence unavailable*, *Model download
 4. Patient identifiers are hidden by default (a pseudonym is shown); tick *Show patient identifiers* to display them.
    Identifiers are never written to logs or exports.
 
+## 3a. Studies page (directory)
+
+The app opens on **Studies** (toolbar: *Studies* | *Viewer*; File → *Studies page*, Ctrl+H). It lists every study
+imported or catalogued on this computer: patient (pseudonym unless *Show identifiers* is ticked), sex, birth date,
+accession, study date, description, modality, series and image counts, import date, the **functional (multiphase)
+series**, and **4D analysis** (*Done · LV EF xx%*, *Partial n/m*, *edited* when ED / ES or a phase was corrected).
+
+- *Import folder…* / *Import ZIP…* scan a study, add it to the list and open it in the viewer.
+- *Catalogue a drive / folder…* scans every sub-folder (and ZIP) below the chosen folder, e.g. `D:\`, and adds the
+  studies found. Nothing is copied; the list is a local file in the application data folder.
+- Search box and *All / Today / Last week / Last month / Last year* (study date) filter the list. While identifiers
+  are hidden the search does not look at names, IDs or accession numbers.
+- Below the list: series thumbnails of the selected study (a multiphase series is one tile with its phase count),
+  its **saved sessions**, and the **batch** queue.
+- Double-click a study to open it; an analysed study opens in the 4D tab with its saved session.
+
+## 3b. Saved sessions
+
+Every processed dataset is saved automatically and can be reopened from the *Sessions* tab of the Studies page:
+
+- single phase: AI, refined and auxiliary masks, landmarks (valve planes), volumes and LV mass; saved when the
+  refinement is applied and with File → *Save session* (Ctrl+Shift+S).
+- 4D: per-phase results stay in the 4D run folder; the session adds your ED / ES choices and corrected phases.
+  To correct a phase: in the 4D tab double-click it (or *View selected phase*), edit the valve planes in the
+  Landmarks tab and *Apply refinement*. The corrected masks replace that phase's refined masks (the automatic
+  ones are kept as `segmentation_refined_labels_auto.nii.gz`), the curve, EDV / ESV / EF and LV mass update, and
+  the phase is marked ✎ in the table.
+
+The CT is not copied into a session: it is read again from the original folder or ZIP, which must still be there.
+
+## 3c. Batch 4D analysis
+
+Select several studies on the Studies page (Ctrl / Shift + click) and press **Batch 4D analysis of selected**. For
+each study the multiphase series with the most phases is used, every phase is segmented (GPU when available),
+limited by the auto-proposed valve planes, and EDV / ESV / SV / EF and LV mass are computed. The *Batch* tab shows
+each study as queued, running (phase n of m), done, partial or failed, with LV / RV EDV, ESV, EF and LV mass.
+Phases already analysed are reused. Exports go to one folder per study under the batch output folder, with
+`batch_summary.csv` for all studies. Double-click a finished row (or *Open selected for review*) to check the
+curve and phases and correct them if needed. Headless equivalent: `--analyze <study> --all-phases --out <folder>`
+(the functional series is chosen automatically unless `--series-uid` / `--series-number` is given).
+
 ## 4. Viewing (MPR)
 
 Default layout: four equal quadrants, axial and sagittal on top, coronal and 3D below (*Layout* → *1 × 3 MPR* for
@@ -143,8 +184,11 @@ If the phases were segmented before, the cine starts playing straight away; othe
    the spin box sets the speed (phases per second), and the curve marks the phase shown. The cine is cropped
    to the heart; crosshair, rotation and zoom are kept while it plays. Clicking the curve while the cine is shown
    jumps to that phase; *View selected phase* opens the full phase for review and landmark editing.
-6. **Export 4D results…** writes phase_volumes.csv, ventricular_function.csv, function_4d.xlsx and
-   fourd_results.json.
+6. LV mass (myocardial volume × 1.05 g/mL) is shown at LV end-diastole and averaged over the analysed phases,
+   and per phase in the table (*Mass g*).
+7. **Export 4D results…** writes phase_volumes.csv, ventricular_function.csv, function_4d.xlsx and
+   fourd_results.json. LV mass is in every file: per phase (*Phase volumes*), and at ED, at ES, mean and
+   range (*Function*).
 
 Headless: `CardiacCTAWorkbench-cli.exe --analyze <study> --out <folder> --series-number N --all-phases
 [--phases "0,10,20"] [--device auto|gpu|cpu]`.

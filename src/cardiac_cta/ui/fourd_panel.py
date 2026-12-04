@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from cardiac_cta import cine as cine_mod
-from cardiac_cta import fourd
+from cardiac_cta import fourd, session_store
 from cardiac_cta.dicom.loader import load_series
 from cardiac_cta.labels import BY_CODE, BY_KEY
 from cardiac_cta.logging_config import get_logger
@@ -181,6 +181,7 @@ class FourDPanel(QWidget):
         self._play_t0, self._play_pos0 = 0.0, 0
         self._cine_shown = False  # the viewer currently shows cine frames
         self._cine_loading = False
+        self.edited_phases: set[str] = set()
         self.cine_timer = QTimer(self)
         self.cine_timer.timeout.connect(self._cine_tick)
 
@@ -275,8 +276,8 @@ class FourDPanel(QWidget):
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
 
-        self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(["Phase", "ED/ES", "LV", "RV", "LA", "RA", "MYO"])
+        self.table = QTableWidget(0, 8)
+        self.table.setHorizontalHeaderLabels(["Phase", "ED/ES", "LV", "RV", "LA", "RA", "MYO", "Mass g"])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -330,7 +331,12 @@ class FourDPanel(QWidget):
                 except (ValueError, TypeError):
                     pass
             self.phases.append(pr)
+        saved = session_store.load_fourd(self.out_dir)
         self._manual = {k: (None, None) for k in fourd.VENTRICLES}
+        for k, v in (saved.get("manual_ed_es") or {}).items():
+            if k in self._manual and isinstance(v, list) and len(v) == 2:
+                self._manual[k] = (v[0], v[1])
+        self.edited_phases = set(saved.get("edited_phases") or [])
         n_done = sum(p.status == "done" for p in self.phases)
         if n_done:
             self.status.setText(f"{n_done} of {len(self.phases)} phases already segmented (saved results loaded). "
@@ -340,9 +346,55 @@ class FourDPanel(QWidget):
         else:
             self.status.setText("Choose the phases and press Segment phases.")
         self._refresh()
+        if n_done:
+            self.save_session()
 
-    def open_series(self, uid: str) -> None:
-        """One click from the Study panel: reuse saved phases and play them, or segment the missing ones."""
+    def save_session(self) -> None:
+        """Keep the 4D session (ED / ES choices, corrected phases, summary) so it can be reopened and edited."""
+        if not self.infos or self.out_dir is None or not any(p.status == "done" for p in self.phases):
+            return
+        src = getattr(self.host, "source_path", None)
+        try:
+            session_store.save_fourd(
+                self.out_dir, study_uid=self.infos[0].study_uid, series_uid=self.infos[0].series_uid,
+                source_path=str(src or ""), series_number=self.infos[0].series_number,
+                description=self.infos[0].description, manual=self._manual, edited_phases=sorted(self.edited_phases),
+                summary=fourd.function_summary(self.phases, self.functions),
+            )
+        except OSError as exc:
+            log.warning("4D session not saved: %s", exc)
+
+    def save_phase_correction(self, run_dir: Path, session) -> bool:
+        """The user edited one phase (landmarks / refinement): store it in the phase folder and update the curve."""
+        i = next((n for n, p in enumerate(self.phases) if p.run_dir and Path(p.run_dir) == Path(run_dir)), None)
+        if i is None or session.ai is None or session.refined is None:
+            return False
+        from cardiac_cta.landmarks.model import save_landmarks
+
+        pdir = Path(run_dir)
+        ref = pdir / "segmentation_refined_labels.nii.gz"
+        auto = pdir / "segmentation_refined_labels_auto.nii.gz"
+        if ref.exists() and not auto.exists():
+            ref.replace(auto)  # keep the automatic result for comparison
+        sitk.WriteImage(session.refined.labels, str(ref), useCompression=True)
+        save_landmarks(pdir / "landmarks.json", session.landmarks, {"edited": True})
+        old = self.phases[i]
+        res = fourd.fill_phase_result(fourd.PhaseResult(label=old.label, percent=old.percent), session.ai, session.refined,
+                                      session.landmarks)
+        res.seconds, res.run_dir = old.seconds, old.run_dir
+        res.message = (old.message + "; " if old.message and "edited" not in old.message else "") + "edited by user"
+        (pdir / "phase_result.json").write_text(json.dumps(fourd.asdict(res), indent=2), encoding="utf-8")
+        self.phases[i] = res
+        self.edited_phases.add(old.label)
+        self.cine, self._cine_key = None, None  # rebuilt with the corrected masks on the next Play
+        self._refresh()
+        self.save_session()
+        self.status.setText(f"{old.label}: corrected masks saved; volumes and function updated.")
+        return True
+
+    def open_series(self, uid: str, segment_missing: bool = True) -> None:
+        """One click from the Study panel: reuse saved phases and play them, or segment the missing ones
+        (``segment_missing=False``: only show what is saved, e.g. when reopening a session)."""
         pos = self.series_combo.findData(uid)
         if pos < 0 or self.is_running():
             return
@@ -353,8 +405,10 @@ class FourDPanel(QWidget):
         if all(self.phases[i].status == "done" for i in wanted) and len(self._cine_items()) >= 2:
             if not self.cine_timer.isActive():
                 self.toggle_play()
-        else:
+        elif segment_missing:
             self.start()
+        elif len(self._cine_items()) >= 2 and not self.cine_timer.isActive():
+            self.toggle_play()
 
     def _phase_dir(self, pr: fourd.PhaseResult, idx: int) -> Path:
         return fourd.phase_dir(self.out_dir, pr.percent, idx)
@@ -422,6 +476,7 @@ class FourDPanel(QWidget):
             self.progress.setValue(100)
             self._finish()
             self._refresh()
+            self.save_session()
             return
         i = self.queue.pop(0)
         pr = self.phases[i]
@@ -515,6 +570,7 @@ class FourDPanel(QWidget):
         ed, es = self.ed_es[key]
         self._manual[key] = (ed.currentData(), es.currentData())
         self._refresh()
+        self.save_session()
 
     def _refresh(self) -> None:
         self.functions = {k: fourd.ventricular_function(self.phases, k, *self._manual[k]) for k in fourd.VENTRICLES}
@@ -538,6 +594,9 @@ class FourDPanel(QWidget):
                 lines.append(
                     f"<b>{k}</b>: EDV {f.edv:.0f} mL · ESV {f.esv:.0f} mL · SV {f.sv:.0f} mL · <b>EF {f.ef:.0f}%</b>{adj}"
                 )
+        mass = fourd.lv_mass_summary(self.phases, self.functions)
+        if mass["at_ed"] is not None:
+            lines.append(f"<b>LV mass</b> {mass['at_ed']:.0f} g at LV ED · mean {mass['mean']:.0f} g over {mass['n']} phases")
         if not ok:
             lines.append(f"<span style='color:#9aa3ad'>Function not reported: {why}</span>")
         lines.append("<small style='color:#9aa3ad'>Research use only. Refined volumes (auto-proposed valve planes).</small>")
@@ -552,11 +611,15 @@ class FourDPanel(QWidget):
         for r, p in enumerate(self.phases):
             label = p.label.replace(" R-R", "")
             mark = ", ".join(marks.get(r, [])) if p.status == "done" else p.status
+            if p.label in self.edited_phases:
+                mark = ("✎ " + mark).strip()
             vals = [label, mark] + [("" if p.volumes.get(k) is None else f"{p.volumes[k]:.0f}") for k in fourd.VOLUME_KEYS]
+            vals.append("" if p.lv_mass_g is None else f"{p.lv_mass_g:.0f}")
             for c, v in enumerate(vals):
                 item = QTableWidgetItem(v)
                 if c >= 2:
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if 2 <= c < 2 + len(fourd.VOLUME_KEYS):
                     if p.volumes.get(fourd.VOLUME_KEYS[c - 2]) is not None:
                         item.setToolTip(f"{p.volumes[fourd.VOLUME_KEYS[c - 2]]:.1f} mL")
                 if p.status == "failed":

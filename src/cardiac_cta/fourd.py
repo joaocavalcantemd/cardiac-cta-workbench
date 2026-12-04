@@ -72,6 +72,31 @@ def multiphase_groups(series: list) -> dict[str, list]:
     return out
 
 
+def functional_group(groups: dict[str, list]) -> str | None:
+    """The series to use for function: the multiphase series with the most phases (then the most images)."""
+    if not groups:
+        return None
+    return max(groups, key=lambda uid: (len(groups[uid]), sum(p.n_slices for p in groups[uid])))
+
+
+def function_summary(phases: list[PhaseResult], functions: dict[str, VentricleFunction]) -> dict:
+    """Compact numbers for the study directory, batch table and saved sessions."""
+    ok, _ = coverage_check(phases)
+    out: dict = {"n_done": sum(p.status == "done" for p in phases), "n_phases": len(phases), "coverage_ok": ok}
+    for k, f in functions.items():
+        out[k] = {
+            "ED": None if f.ed_index is None else phases[f.ed_index].label,
+            "ES": None if f.es_index is None else phases[f.es_index].label,
+            "EDV": None if f.edv is None else round(f.edv, 1),
+            "ESV": None if f.esv is None else round(f.esv, 1),
+            "SV": None if f.sv is None else round(f.sv, 1),
+            "EF": None if f.ef is None else round(f.ef, 1),
+            "adjusted": f.adjusted,
+        }
+    out["LV_mass_g"] = lv_mass_summary(phases, functions)
+    return out
+
+
 def default_phase_selection(percents: list[float | None], step: float = DEFAULT_STEP_PERCENT) -> list[int]:
     """Indices of phases on a ``step`` % grid (0, 10, ... 90). Falls back to all phases when % is unknown."""
     if any(p is None for p in percents):
@@ -196,6 +221,7 @@ def summary_rows(phases: list[PhaseResult], functions: dict[str, VentricleFuncti
         row["marks"] = ", ".join(tags)
         row["inference_s"] = p.seconds
         phase_rows.append(row)
+    masses = [p.lv_mass_g for p in phases if p.status == "done" and p.lv_mass_g]
     fn_rows = []
     for k, f in functions.items():
         fn_rows.append(
@@ -208,9 +234,29 @@ def summary_rows(phases: list[PhaseResult], functions: dict[str, VentricleFuncti
                 "ESV_ml": None if f.esv is None else round(f.esv, 1),
                 "SV_ml": None if f.sv is None else round(f.sv, 1),
                 "EF_percent": None if f.ef is None else round(f.ef, 1),
+                # LV mass (myocardial volume x 1.05 g/mL) at this ventricle's ED and ES phases, and over the cycle
+                "LV_mass_at_ED_g": _mass_at(phases, f.ed_index),
+                "LV_mass_at_ES_g": _mass_at(phases, f.es_index),
+                "LV_mass_mean_g": round(float(np.mean(masses)), 1) if masses else None,
+                "LV_mass_range_g": f"{min(masses):.1f}-{max(masses):.1f}" if masses else None,
             }
         )
     return phase_rows, fn_rows
+
+
+def _mass_at(phases: list[PhaseResult], idx: int | None) -> float | None:
+    return None if idx is None else phases[idx].lv_mass_g
+
+
+def lv_mass_summary(phases: list[PhaseResult], functions: dict[str, VentricleFunction]) -> dict:
+    """LV mass at LV end-diastole (the usual reporting phase) and its mean over the analysed phases."""
+    masses = [p.lv_mass_g for p in phases if p.status == "done" and p.lv_mass_g]
+    lv = functions.get("LV")
+    return {
+        "at_ed": _mass_at(phases, lv.ed_index) if lv else None,
+        "mean": round(float(np.mean(masses)), 1) if masses else None,
+        "n": len(masses),
+    }
 
 
 def save_fourd(out_dir: Path, phases: list[PhaseResult], functions: dict[str, VentricleFunction], meta: dict) -> dict[str, Path]:
@@ -239,6 +285,7 @@ def save_fourd(out_dir: Path, phases: list[PhaseResult], functions: dict[str, Ve
         "Volumes: refined chamber masks (AI segmentation limited by auto-proposed annular planes), per phase.",
         "ED / ES: largest / smallest volume per ventricle unless adjusted by the user (see 'selection').",
         "SV = EDV - ESV; EF = SV / EDV. Reported only with adequate cycle coverage." if ok else f"EF not reported: {why}",
+        "LV mass = LV myocardial volume x 1.05 g/mL, per phase (Phase volumes), at ED / ES and averaged (Function).",
         "LA / RA include pulmonary veins / LAA / caval segments unless the auxiliary model was used.",
         "Research use only; not validated for clinical decisions.",
     ):
@@ -249,6 +296,7 @@ def save_fourd(out_dir: Path, phases: list[PhaseResult], functions: dict[str, Ve
         **meta,
         "coverage_ok": ok,
         "coverage_note": why,
+        "lv_mass_g": lv_mass_summary(phases, functions),
         "phases": [asdict(p) for p in phases],
         "function": {k: {**asdict(f), "adjusted": f.adjusted} for k, f in functions.items()},
     }

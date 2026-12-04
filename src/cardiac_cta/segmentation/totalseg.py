@@ -143,6 +143,15 @@ def worker_command(*args: str) -> list[str]:
     return [sys.executable, "-m", "cardiac_cta.worker", *args]
 
 
+def cli_command(*args: str) -> list[str]:
+    """Argument list for the headless analysis (``--analyze ...``), from source or the frozen executable."""
+    if getattr(sys, "frozen", False):
+        exe = Path(sys.executable)
+        cli = exe.with_name("CardiacCTAWorkbench-cli" + exe.suffix)
+        return [str(cli if cli.exists() else exe), *args]
+    return [sys.executable, "-m", "cardiac_cta.cli", *args]
+
+
 def worker_environment(threads: int | None = None) -> dict[str, str]:
     env = dict(os.environ)
     env["TOTALSEG_HOME_DIR"] = str(ts_home())

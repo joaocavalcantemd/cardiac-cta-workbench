@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QSplitter,
+    QStackedWidget,
+    QToolBar,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -64,6 +66,7 @@ from cardiac_cta.quant.volumes import compute_measurements, lv_mass_g, quality_f
 from cardiac_cta.segmentation import totalseg
 from cardiac_cta.segmentation.models import MODELS, MODELS_BY_ID, ModelSpec
 from cardiac_cta.segmentation.result import load_model_output, write_run_manifest
+from cardiac_cta import session_store
 from cardiac_cta.session import OVERLAY_AI, OVERLAY_AI_AUX, OVERLAY_AUX, OVERLAY_REFINED, Session
 from cardiac_cta.ui.dialogs import HELP_HTML, LicenseDialog, TextDialog, about_html
 from cardiac_cta.ui.slice_view import SliceView
@@ -209,6 +212,10 @@ class MainWindow(QMainWindow):
         self.run_dir: Path | None = None
         self.model_state: totalseg.ModelState | None = None
         self.versions: dict = {}
+        self.source_path: Path | None = None  # folder or ZIP of the scanned study
+        self.current_info: SeriesInfo | None = None  # series shown in the viewer
+        self.current_fourd_run: Path | None = None  # set when the viewer shows one phase of a 4D run
+        self._after_scan = None
 
         self.views = {p: SliceView(p, self.state) for p in ("axial", "coronal", "sagittal")}
         for v in self.views.values():
@@ -265,7 +272,8 @@ class MainWindow(QMainWindow):
         self._start_maximized = True
 
     def show_initial(self) -> None:
-        """Show the window maximized on first start (or when the saved size no longer fits)."""
+        """Show the window maximized on first start (or when the saved size no longer fits), on the Studies page."""
+        self.show_page("studies")
         if getattr(self, "_start_maximized", False):
             self.showMaximized()
         else:
@@ -311,7 +319,35 @@ class MainWindow(QMainWindow):
         self.view_grid_host.setToolTip("")
         layout.addWidget(self.view_grid_host, 1)
         self._apply_layout("2 × 2 with 3D")
-        self.setCentralWidget(container)
+        from cardiac_cta.ui.library_page import StudiesPage
+
+        self.studies = StudiesPage(self)
+        self.studies.openStudy.connect(self.open_study)
+        self.pages = QStackedWidget()
+        studies_scroll = QScrollArea()  # the directory needs ~850 px; never let it widen the viewer's minimum size
+        studies_scroll.setWidgetResizable(True)
+        studies_scroll.setFrameShape(QScrollArea.NoFrame)
+        studies_scroll.setWidget(self.studies)
+        self.studies_scroll = studies_scroll
+        self.pages.addWidget(studies_scroll)
+        self.pages.addWidget(container)
+        self.viewer_page = container
+        self.setCentralWidget(self.pages)
+        bar = QToolBar("Pages")
+        bar.setObjectName("pages_bar")
+        bar.setMovable(False)
+        self.page_actions = {}
+        for key, text, tip in (("studies", "Studies", "Study directory: import, catalogue, batch analysis, saved sessions"),
+                               ("viewer", "Viewer", "MPR / 3D viewer with segmentation, landmarks and 4D")):
+            act = QAction(text, self)
+            act.setCheckable(True)
+            act.setToolTip(tip)
+            act.triggered.connect(lambda _c=False, k=key: self.show_page(k))
+            bar.addAction(act)
+            self.page_actions[key] = act
+        self.addToolBar(Qt.TopToolBarArea, bar)
+        self._page = "viewer"
+        self._dock_visible: dict = {}
         self.cursor_label = QLabel("")
         self.cursor_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
 
@@ -644,6 +680,127 @@ class MainWindow(QMainWindow):
         dock.raise_()
         self.fourd_dock = dock
 
+    # ------------------------------------------------------------------ pages
+    def _docks(self) -> list:
+        return [self.study_dock, self.seg_dock, self.results_dock, self.fourd_dock]
+
+    def show_page(self, key: str) -> None:
+        """Studies (directory, full width) or Viewer (views with the side panels)."""
+        for k, act in self.page_actions.items():
+            act.setChecked(k == key)
+        if key == self._page:
+            return
+        if key == "studies":
+            self._dock_visible = {d: not d.isHidden() for d in self._docks()}
+            for d in self._docks():
+                d.hide()
+            self.pages.setCurrentWidget(self.studies_scroll)
+            self.studies.refresh()
+        else:
+            self.pages.setCurrentWidget(self.viewer_page)
+            for d, vis in (self._dock_visible or {d: d is not self.results_dock for d in self._docks()}).items():
+                d.setVisible(vis)
+            self.fourd_dock.raise_() if self.fourd.groups else None
+        self._page = key
+
+    # ------------------------------------------------------------------ studies and saved sessions
+    def open_study(self, entry, action=None) -> None:
+        """From the directory: scan the study, then open the 4D analysis, a series, or a saved session."""
+        path = Path(entry.source_path)
+        if not path.exists():
+            QMessageBox.warning(self, APPLICATION_NAME, f"The study folder is not available:\n{path}\n\n"
+                                "(Drive disconnected or folder moved? Import it again.)")
+            return
+        if isinstance(action, session_store.SessionRecord):
+            rec = action
+            if rec.kind == session_store.KIND_4D:
+                self._after_scan = lambda: self._open_fourd(rec.series_uid)
+            else:
+                self._after_scan = lambda: self._open_single_session(rec)
+        elif action and action[0] == "4d":
+            self._after_scan = lambda: self._open_fourd(action[1])
+        elif action and action[0] == "series":
+            self._after_scan = lambda: self._select_and_load(action[1])
+        else:
+            self._after_scan = None
+        self.scan(path)
+
+    def _open_fourd(self, series_uid: str | None) -> None:
+        from cardiac_cta import fourd as fourd_mod
+
+        uid = series_uid if series_uid in self.fourd.groups else fourd_mod.functional_group(self.fourd.groups)
+        if uid is None:
+            return
+        self.fourd_dock.show()
+        self.fourd_dock.raise_()
+        self.fourd.open_series(uid, segment_missing=False)
+        info = self.fourd.groups[uid][0]
+        if info in self.series:
+            self.series_table.selectRow(self.series.index(info))
+
+    def _select_and_load(self, key: str) -> None:
+        s = next((x for x in self.series if x.key == key), None)
+        if s is not None:
+            self.series_table.selectRow(self.series.index(s))
+            self.load_selected_series()
+
+    def _open_single_session(self, rec) -> None:
+        s = next((x for x in self.series if x.key == rec.series_key), None) or next(
+            (x for x in self.series if x.series_uid == rec.series_uid and x.phase_label == rec.phase_label), None
+        )
+        if s is None:
+            QMessageBox.warning(self, APPLICATION_NAME, "The series of this session was not found in the study folder.")
+            return
+        self.series_table.selectRow(self.series.index(s))
+        self._status(f"Opening saved session of {s.display_name()} …", busy=True)
+
+        def job(progress, cancelled):
+            ct = load_series(s, progress=progress, cancelled=cancelled)
+            session = Session()
+            session.set_ct(ct)
+            data = session_store.load_single(rec, ct.image)
+            session.ai, session.refined, session.auxiliary = data.get("ai"), data.get("refined"), data.get("auxiliary")
+            session.landmarks = data.get("landmarks", [])
+            session.log_lines += data.get("log", [])[-50:]
+            session.log(f"Reopened saved session (saved {rec.modified} UTC)")
+            return ct, session
+
+        def done(result):
+            self.current_info, self.current_fourd_run = s, None
+            self._series_loaded(result, auto=False)
+            self.overlay_combo.setCurrentText(OVERLAY_REFINED if self.session.refined is not None else OVERLAY_AI)
+            self._sync_landmarks()
+            self._update_overlay()
+            self._update_results()
+            self.view3d.render_surfaces()
+            self._status("Saved session reopened: edit landmarks and apply refinement; changes are saved automatically.",
+                         busy=False)
+
+        self._run_task(Task(job), done, on_progress=self._progress)
+
+    def save_session(self, edited: bool = True, quiet: bool = False) -> None:
+        """Save the dataset shown (masks, landmarks, volumes) so it can be reopened from the Studies page."""
+        if self.session.ai is None:
+            if not quiet:
+                QMessageBox.information(self, APPLICATION_NAME, "Nothing to save yet: run the segmentation first.")
+            return
+        if self.current_fourd_run is not None:
+            if self.session.refined is not None and self.fourd.save_phase_correction(self.current_fourd_run, self.session):
+                self._status("Phase correction saved in the 4D session; volumes and function updated.", busy=False)
+            return
+        info, src = self.current_info, self.source_path
+        if info is None or src is None:
+            return
+        session, overlay = self.session, self.overlay_combo.currentText()
+
+        def job(progress, cancelled):
+            return session_store.save_single(session, info, src, overlay=overlay, edited=edited)
+
+        def done(rec):
+            self._status(f"Session saved ({rec.title()}). Reopen it from the Studies page.", busy=False)
+
+        self._run_task(Task(job), done, on_fail=lambda m: log.warning("Session not saved: %s", m))
+
     def load_phase_result(self, info, run_dir: Path) -> None:
         """Show one analysed phase of a 4D run: its CT, AI masks and refined masks (no new segmentation)."""
         if self.worker is not None and self.worker.is_running():
@@ -665,10 +822,17 @@ class MainWindow(QMainWindow):
             if ref_path.exists():
                 arr = sitk.GetArrayFromImage(sitk.ReadImage(str(ref_path)))
                 session.refined = labels_from_array(arr, ct.image, ai, MASK_KIND_REFINED)
-            session.landmarks = [lm for lm in session.propose_landmarks() if lm.kind in ANNULUS_KINDS]
+            lm_file = run_dir / "landmarks.json"
+            if lm_file.exists():  # corrected earlier by the user
+                from cardiac_cta.landmarks.model import load_landmarks
+
+                session.landmarks = load_landmarks(lm_file)
+            else:
+                session.landmarks = [lm for lm in session.propose_landmarks() if lm.kind in ANNULUS_KINDS]
             return ct, session
 
         def done(result):
+            self.current_info, self.current_fourd_run = info, Path(run_dir)
             self._series_loaded(result, auto=False)
             self.overlay_combo.setCurrentText(OVERLAY_REFINED if self.session.refined is not None else OVERLAY_AI)
             self._update_overlay()
@@ -684,6 +848,8 @@ class MainWindow(QMainWindow):
             ("Import DICOM ZIP…", self.import_zip, None),
             ("Load synthetic phantom (test data)", self.load_phantom, None),
             ("Export results…", self.export, QKeySequence.Save),
+            ("Save session", lambda: self.save_session(edited=True), QKeySequence("Ctrl+Shift+S")),
+            ("Studies page (directory, batch, sessions)", lambda: self.show_page("studies"), QKeySequence("Ctrl+H")),
         ):
             act = QAction(text, self)
             if key is not None:
@@ -789,6 +955,8 @@ class MainWindow(QMainWindow):
         self.scan(folder)
 
     def scan(self, path: Path) -> None:
+        self.source_path = Path(path)
+        self.show_page("viewer")
         self._status(f"Scanning {path.name} …", busy=True)
         self.series_table.setRowCount(0)
         self.load_button.setEnabled(False)
@@ -823,6 +991,14 @@ class MainWindow(QMainWindow):
         self._status(f"Found {len(series)} series ({n_ok} loadable CT stacks). Suggested series highlighted.", busy=False)
         if best is not None:
             self.series_table.selectRow(series.index(best))
+        if self.source_path is not None:
+            try:
+                self.studies.add_scan(series, self.source_path)
+            except OSError as exc:
+                log.warning("Study directory not updated: %s", exc)
+        action, self._after_scan = self._after_scan, None
+        if action is not None:
+            action()
 
     def _update_study_info(self) -> None:
         if not self.series:
@@ -880,6 +1056,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APPLICATION_NAME, "Wait for the running job to finish or cancel it first.")
             return
         self._status(f"Loading {s.display_name()} …", busy=True)
+        self.current_info, self.current_fourd_run = s, None
 
         def job(progress, cancelled):
             ct = load_series(s, progress=progress, cancelled=cancelled)
@@ -1425,6 +1602,7 @@ class MainWindow(QMainWindow):
             note = " (from auto-proposed planes: review them in the Landmarks tab)" if auto and unvalidated else ""
             self._status("Refined mask created" + note + ". Raw AI masks are unchanged.", busy=False)
             self.seg_progress.note("Done: AI masks, landmarks and refined volumes ready" + note)
+            self.save_session(edited=not auto, quiet=True)
 
         self._run_task(Task(job), done)
 

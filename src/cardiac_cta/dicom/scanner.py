@@ -111,6 +111,8 @@ class SeriesInfo:
     patient_id: str = ""
     patient_sex: str = ""
     patient_age: str = ""
+    patient_birth_date: str = ""
+    accession_number: str = ""
     score: float = 0.0
 
     @property
@@ -526,6 +528,8 @@ def build_series(records: list[DicomFileRecord]) -> list[SeriesInfo]:
                 patient_id=str(header.get("PatientID", "")),
                 patient_sex=str(header.get("PatientSex", "")),
                 patient_age=str(header.get("PatientAge", "")),
+                patient_birth_date=str(header.get("PatientBirthDate", "")),
+                accession_number=str(header.get("AccessionNumber", "")),
             )
             info.score = _score(info)
             result.append(info)
