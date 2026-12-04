@@ -21,9 +21,11 @@ These tests use synthetic phantoms and a stub model. They do not test the AI mod
 | Step | Result |
 |---|---|
 | PyInstaller build (GUI exe + console worker exe) | PASS |
-| Frozen smoke test: launch, import a DICOM series, MPR render, worker imports torch + nnU-Net + torchvision ops | see section 5 |
+| Frozen smoke test: launch, import a DICOM series, three MPR views render, crosshair click and double-oblique rotation, worker imports torch + torchvision ops + nnU-Net + TotalSegmentator | PASS (run 6) |
 | Inno Setup installer `CardiacCTAWorkbench-Setup.exe` (about 360 MB) | PASS |
-| Silent per-user install, installed smoke test, GUI kept running 25 s, uninstall | PASS |
+| Silent per-user install, installed smoke test, GUI kept running 25 s, uninstall | PASS (runs 4 and 6) |
+
+Runner: Windows Server 2022 (10.0.20348), Python 3.11.9, torch 2.15.0+cpu, torchvision 0.29.2+cpu, TotalSegmentator 2.18.0, nnU-Net 2.8.1.
 
 ## 3. Real DICOM import validation
 
@@ -41,7 +43,7 @@ Real TotalSegmentator inference on CPU, from source, on Joao's PC (Batman-MAC). 
 | 1 | heartchambers_highres | #21, 330 ms | PASS, 233 s. LV 74.9, RV 68.9, LA 124.8, RA 113.4, MYO 146.8 mL; LV mass 154.1 g; no QC flags |
 | 2 | heartchambers_highres | #12, 75% R-R | PASS. LV 113.0, RV 117.4, LA 112.3, RA 94.1, MYO 152.2 mL; LV mass 159.8 g |
 | 3 | total (cardiac subset) | #21 | PASS. Heart 653, LAA 11.9, PV 34.7, SVC 21.9, IVC 21.7 mL |
-| 4 | landmark proposal | #21 | PASS. Aortic 21.8, mitral 32.7, tricuspid 43.2, pulmonary 20.4 mm |
+| 4 | landmark proposal (annulus diameters) | #12, 75% R-R | PASS. Aortic 20.3, mitral 32.3, tricuspid 41.6, pulmonary 23.4 mm |
 
 These numbers show the pipeline runs end to end on real data. They have not been compared with expert manual segmentation, so they are not evidence of accuracy. Runs 1 and 2 are different series and phases, so their differences are not a reproducibility measure. No EF, EDV, ESV or stroke volume is reported.
 
@@ -50,7 +52,10 @@ These numbers show the pipeline runs end to end on real data. They have not been
 | CI run | Result |
 |---|---|
 | Run 4 | FAIL: `operator torchvision::nms does not exist` (torchvision compiled ops were not bundled; chain nnU-Net, then dynamic_network_architectures, then timm, then torchvision) |
-| Run 5 | PENDING |
+| Run 5 | FAIL: same error. torchvision 0.29 names its ops library `_C_stable` and loads it with `torch.ops.load_library`, so PyInstaller never saw it |
+| Run 6 | PASS. The ops library is copied explicitly. Frozen worker downloaded the weights (tasks 297 + 293) and segmented the CTACardio sample on CPU in 76 s; mask geometry matched the CT exactly. Heart 499.8, aorta 133.0, pulmonary veins 19.5, LAA 4.9, SVC 16.2, IVC 24.1 mL |
+
+The licensed heartchambers_highres model is not run on CI because the licence key is not stored there. It has been run on real data from source (section 4); the frozen worker uses the same code path.
 
 ## 6. Not tested
 
