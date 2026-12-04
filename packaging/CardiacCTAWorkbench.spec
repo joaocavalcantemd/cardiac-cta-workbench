@@ -28,9 +28,18 @@ for dist in ("TotalSegmentator", "nnunetv2", "torch", "numpy", "SimpleITK", "pyd
 datas += [(str(ROOT / "packaging" / "resources" / "app.ico"), "cardiac_cta/resources")]
 # torchvision registers its C++ operators (e.g. torchvision::nms) from torchvision/_C at import time; timm imports
 # torchvision, and dynamic_network_architectures imports timm. Keep torchvision's extension and sources together.
+# torchvision >= 0.25 ships the ops as _C_stable.{pyd,so} and loads them with torch.ops.load_library from the
+# package folder (not via import), so PyInstaller's analysis never sees them: copy them explicitly.
+import torchvision as _tv  # noqa: E402
+
+_tv_dir = Path(_tv.__file__).parent
 binaries = collect_dynamic_libs("torchvision")
+for _f in sorted(_tv_dir.iterdir()):
+    if _f.suffix.lower() in (".pyd", ".so", ".dll") and (_f.name.startswith(("_C", "image")) or _f.suffix.lower() == ".dll"):
+        binaries.append((str(_f), "torchvision"))
+        print(f"bundling torchvision binary {_f.name}")
 datas += collect_data_files("torchvision", include_py_files=False)
-hiddenimports += ["torchvision._C", "torchvision.extension", "timm"]
+hiddenimports += ["torchvision.extension", "timm"]
 hiddenimports += collect_submodules("cardiac_cta")
 
 collection_mode = {
