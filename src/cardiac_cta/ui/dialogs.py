@@ -83,7 +83,7 @@ to create a refined mask (raw AI masks are kept unchanged).</li>
 </ol>
 <h3>Mouse and keys</h3>
 <ul>
-<li>Left click/drag: move crosshair (all views follow).</li>
+<li>Left drag up/down on the image: scroll through slices. Left click: move the crosshair there (all views follow). Drag the crosshair centre or a line to move it.</li>
 <li>Wheel / Up / Down / PgUp / PgDn: scroll slices. Ctrl+wheel: zoom.</li>
 <li>Right drag: window (horizontal) and level (vertical). Middle drag or Ctrl+left drag: pan. R: reset view.</li>
 <li>Landmark edit mode: drag points; Shift+click adds a point to the selected landmark.</li>

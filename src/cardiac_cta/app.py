@@ -54,6 +54,10 @@ def smoke_test(screenshot: str | None = None, check_worker: bool = False) -> int
         return predicate()
 
     results: list[tuple[str, bool]] = []
+    # Never start the real model from the smoke test (and don't change the user's saved preference).
+    win.auto_run_check.blockSignals(True)
+    win.auto_run_check.setChecked(False)
+    win.auto_run_check.blockSignals(False)
     win.scan(folder)
     results.append(("scan synthetic study", wait_for(lambda: len(win.series) == 3)))
     results.append(("localizer and enhanced object not loadable", sum(s.is_loadable for s in win.series) == 1))
@@ -158,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     if os.path.exists(icon_path):
         app.setWindowIcon(QIcon(icon_path))
     win = MainWindow()
-    win.show()
+    win.show_initial()
     return app.exec()
 
 

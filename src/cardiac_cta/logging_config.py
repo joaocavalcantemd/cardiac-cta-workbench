@@ -19,6 +19,11 @@ def configure_logging(level: int = logging.INFO) -> logging.Logger:
     if _CONFIGURED:
         return logger
     logger.setLevel(level)
+    target = str(log_dir() / "workbench.log")
+    for h in list(logger.handlers):  # never attach the same file twice (duplicate log lines)
+        if isinstance(h, logging.FileHandler) and getattr(h, "baseFilename", "") == target:
+            logger.removeHandler(h)
+            h.close()
     handler = logging.handlers.RotatingFileHandler(
         log_dir() / "workbench.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8"
     )

@@ -43,13 +43,14 @@ Status values shown: *Model unavailable*, *Licence unavailable*, *Model download
 
 ## 4. Viewing (MPR)
 
-Default layout: axial and coronal on top, sagittal and 3D below (*Layout* → *1 × 3 MPR* for three large panels).
+Default layout: four equal quadrants, axial and sagittal on top, coronal and 3D below (*Layout* → *1 × 3 MPR* for
+three large panels). The window opens maximized and always fits the screen.
 
 | Action | Mouse / key |
 |---|---|
-| Move crosshair (all views follow) | left click / drag |
+| Scroll slices | **hold the left button and drag up/down** on the image; also wheel, ↑/↓, PgUp/PgDn |
+| Move crosshair (all views follow) | left click, or grab the crosshair centre or a line and drag |
 | Rotate crosshair (double-oblique) | drag a **round handle** on a crosshair line |
-| Scroll slices | wheel, ↑/↓, PgUp/PgDn |
 | Zoom | Ctrl + wheel |
 | Pan | middle drag or Ctrl + left drag |
 | Window / level | right drag (horizontal = width, vertical = level) or *Window preset* |
@@ -65,6 +66,10 @@ Orientation letters update for oblique planes (e.g. *AL*, *PR*).
 
 ## 5. Running segmentation
 
+With *Run automatically after loading* ticked (the default), loading a series starts the chamber model, then the
+vessel/appendage model if its weights are installed, then proposes the valve and ostial planes. The colour overlay
+appears in the MPR views and the surfaces in the 3D view as soon as each model finishes. To run by hand:
+
 1. Choose CPU threads (default: all but one core).
 2. **Run segmentation**. The CT is written as NIfTI (geometry preserved) to a temporary run folder and the model
    runs in a separate process; progress and the log appear in the panel. Typical CPU time is several minutes.
@@ -77,8 +82,9 @@ Orientation letters update for oblique planes (e.g. *AL*, *PR*).
 
 * Overlay source: *AI segmentation (raw)*, *Refined segmentation*, *Auxiliary vessels / appendage* or *AI + auxiliary*.
 * Toggle structures (LV, RV, LA, RA, MYO, AO, PA, …), opacity, and *Outline* mode.
-* The 3D panel: **Render 3D surfaces**, then rotate with the left mouse button, zoom with the wheel; *Anterior /
-  Left / Posterior / Superior* presets. Surfaces are smoothed for display only.
+* The 3D panel shows a volume rendering of the CT as soon as a series loads (*HU* slider sets the threshold) and the
+  segmentation surfaces once masks exist; tick *CT volume* / *Segmentation* to choose. Rotate with the left mouse
+  button, zoom with the wheel; *A / L / P / S* presets. Rendering is downsampled and smoothed for display only.
 
 ## 7. Landmarks and refinement
 
@@ -104,7 +110,7 @@ Landmarks tab:
 
 ## 8. Quantification and QC
 
-Bottom panel: volumes (mL) of LV, RV, LA, RA cavities and LV myocardium for raw and refined masks, and estimated
+*D · Results and QC* tab (right side, next to the segmentation panel): volumes (mL) of LV, RV, LA, RA cavities and LV myocardium for raw and refined masks, and estimated
 LV mass = LV myocardial volume × 1.05 g/mL. Volumes are voxel count × voxel volume on the original CT grid.
 These are single-phase segmentation volumes; EF, EDV, ESV and stroke volume are deliberately not reported.
 

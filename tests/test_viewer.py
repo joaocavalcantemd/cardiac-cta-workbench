@@ -129,3 +129,48 @@ def test_label_surfaces_extracted():
     assert set(surf) == {1, 3}
     b = surf[1].GetBounds()  # (xmin, xmax, ymin, ymax, zmin, zmax) in mm
     assert 4 <= b[0] <= 6 and 13 <= b[1] <= 15
+
+
+def test_left_drag_scrolls_slices(views, qtbot):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QMouseEvent
+
+    state, vs = views
+    view = vs["axial"]
+    # start away from the crosshair lines and handles
+    c = view.lps_to_widget(state.cursor_lps)
+    start = QPointF(c.x() + 60, c.y() + 45)
+    assert not view._near_crosshair(start) and view._handle_at(start) is None
+    z0 = float(state.cursor_lps[2])
+    x0 = state.cursor_lps[:2].copy()
+    qtbot.mousePress(view, Qt.LeftButton, pos=start.toPoint())
+    end = QPointF(start.x(), start.y() - 20)  # drag up 20 px -> 5 slices toward superior
+    view.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, end, end, Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+    qtbot.mouseRelease(view, Qt.LeftButton, pos=end.toPoint())
+    step = state.slice_step_mm("axial")
+    assert abs((float(state.cursor_lps[2]) - z0) - 5 * step) < 1e-3
+    np.testing.assert_allclose(state.cursor_lps[:2], x0)  # in-plane crosshair unchanged
+
+
+def test_left_click_away_from_crosshair_moves_it(views, qtbot):
+    state, vs = views
+    view = vs["axial"]
+    c = view.lps_to_widget(state.cursor_lps)
+    p = QPointF(c.x() + 60, c.y() + 45)
+    target = view.widget_to_lps(p)
+    qtbot.mouseClick(view, Qt.LeftButton, pos=p.toPoint())
+    assert np.abs(state.cursor_lps[:2] - target[:2]).max() < 1.0
+
+
+def test_volume_rendering_input_is_downsampled_and_placed():
+    from cardiac_cta.ui.view3d import cardiac_vr_property, vr_image
+
+    vol = np.zeros((60, 80, 80), dtype=np.int16)
+    img, f = vr_image(vol, origin=(1.0, 2.0, 3.0), spacing=(0.5, 0.5, 0.25), max_voxels=100_000)
+    assert f == 2
+    assert img.GetDimensions() == (40, 40, 30)
+    assert img.GetSpacing() == (1.0, 1.0, 0.5)
+    assert img.GetOrigin() == (1.0, 2.0, 3.0)
+    prop = cardiac_vr_property(150)
+    assert prop.GetScalarOpacity().GetValue(0) == 0.0  # soft tissue transparent
+    assert prop.GetScalarOpacity().GetValue(500) > 0.3  # contrast blood pool visible

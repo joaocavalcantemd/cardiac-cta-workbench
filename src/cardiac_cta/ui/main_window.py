@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGridLayout,
+    QScrollArea,
+    QSizePolicy,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -93,7 +95,6 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(f"{APPLICATION_NAME} {__version__}  —  research use only")
-        self.resize(1680, 1000)
         self.settings = QSettings("CardiacCTAWorkbench", "Workbench")
         self.session = Session()
         self.state = ViewerState()
@@ -120,82 +121,118 @@ class MainWindow(QMainWindow):
         self.status_progress.setVisible(False)
         self.statusBar().addWidget(self.status_label, 1)
         self.statusBar().addPermanentWidget(self.status_progress)
-        self.statusBar().addPermanentWidget(QLabel(f"<span style='color:#d98c00'>{RESEARCH_DISCLAIMER}</span>"))
+        self.statusBar().addPermanentWidget(self.cursor_label)
+        disclaimer = QLabel("<span style='color:#d98c00'>Research use only</span>")
+        disclaimer.setToolTip(RESEARCH_DISCLAIMER)
+        self.statusBar().addPermanentWidget(disclaimer)
         self.state.cursorChanged.connect(self._cursor_changed)
         self.elapsed_timer = QTimer(self)
         self.elapsed_timer.timeout.connect(self._tick)
         self._refresh_model_status()
-        geometry = self.settings.value("geometry")
-        if geometry is not None:
-            self.restoreGeometry(geometry)
+        for combo in self.seg_dock.findChildren(QComboBox):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(16)
+            combo.setMinimumWidth(120)
+            combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.resizeDocks([self.study_dock, self.seg_dock], [270, 340], Qt.Horizontal)
+        self._restore_or_fit_geometry()
+        self.auto_chain: list[str] = []  # model ids still to run automatically for the loaded series
+        self.run_spec: ModelSpec | None = None
 
     # ------------------------------------------------------------------ layout
+    def _restore_or_fit_geometry(self) -> None:
+        """Restore the last window geometry only if it fits on a current screen; otherwise fill the screen."""
+        from PySide6.QtGui import QGuiApplication
+
+        screen = QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen is not None else None
+        geometry = self.settings.value("geometry_v2")
+        if geometry is not None and self.restoreGeometry(geometry):
+            fits = any(sc.availableGeometry().adjusted(-16, -16, 16, 16).contains(self.frameGeometry())
+                       for sc in QGuiApplication.screens())
+            if fits:
+                return
+        if avail is not None:
+            self.resize(int(avail.width() * 0.96), int(avail.height() * 0.94))
+            self.move(avail.x() + (avail.width() - self.width()) // 2, avail.y() + (avail.height() - self.height()) // 2)
+        self._start_maximized = True
+
+    def show_initial(self) -> None:
+        """Show the window maximized on first start (or when the saved size no longer fits)."""
+        if getattr(self, "_start_maximized", False):
+            self.showMaximized()
+        else:
+            self.show()
+
     def _build_central(self) -> None:
         from cardiac_cta.ui.view3d import View3D
 
         self.view3d = View3D(self.state)
-        self.top_split = QSplitter(Qt.Horizontal)
-        self.bottom_split = QSplitter(Qt.Horizontal)
-        splitter = QSplitter(Qt.Vertical)
-        splitter.addWidget(self.top_split)
-        splitter.addWidget(self.bottom_split)
-        self.mpr_splitter = splitter
-        self._apply_layout("2 × 2 with 3D")
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([500, 500])
+        self.view_grid_host = QWidget()
+        self.view_grid = QGridLayout(self.view_grid_host)
+        self.view_grid.setContentsMargins(0, 0, 0, 0)
+        self.view_grid.setSpacing(3)
         container = QWidget()
         layout = QVBoxLayout(container)
         layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(2)
         bar = QHBoxLayout()
-        bar.addWidget(QLabel("Layout:"))
+        bar.setSpacing(4)
         self.layout_combo = QComboBox()
         self.layout_combo.addItems(["2 × 2 with 3D", "1 × 3 MPR"])
+        self.layout_combo.setToolTip("View layout")
         self.layout_combo.currentTextChanged.connect(self._apply_layout)
         bar.addWidget(self.layout_combo)
-        bar.addWidget(QLabel("Window preset:"))
         self.wl_combo = QComboBox()
         self.wl_combo.addItems(list(WL_PRESETS))
+        self.wl_combo.setToolTip("Window / level preset (right-drag in a view to adjust)")
         self.wl_combo.currentTextChanged.connect(lambda t: self.state.set_window(*WL_PRESETS[t]))
         bar.addWidget(self.wl_combo)
-        reset = QPushButton("Reset views")
+        reset = QPushButton("Fit views")
+        reset.setToolTip("Reset zoom and pan in all views (key R)")
         reset.clicked.connect(lambda: [v.reset_view() for v in self.views.values()])
         bar.addWidget(reset)
-        orient = QPushButton("Reset crosshair rotation")
+        orient = QPushButton("Reset rotation")
         orient.setToolTip("Return to standard axial / coronal / sagittal planes (key O)")
         orient.clicked.connect(lambda: self.state.reset_orientation())
         bar.addWidget(orient)
-        centre = QPushButton("Centre crosshair")
+        centre = QPushButton("Centre")
+        centre.setToolTip("Put the crosshair at the centre of the volume")
         centre.clicked.connect(lambda: self.state.grid and self.state.set_cursor_lps(self.state.grid.center_lps()))
         bar.addWidget(centre)
-        hint = QLabel("<small>Drag the round handles on a crosshair line to rotate the other two planes (double-oblique MPR).</small>")
-        hint.setStyleSheet("color:#9aa3ad")
-        bar.addWidget(hint)
         bar.addStretch(1)
+        layout.addLayout(bar)
+        self.view_grid_host.setToolTip("")
+        layout.addWidget(self.view_grid_host, 1)
+        self._apply_layout("2 × 2 with 3D")
+        self.setCentralWidget(container)
         self.cursor_label = QLabel("")
         self.cursor_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        bar.addWidget(self.cursor_label)
-        layout.addLayout(bar)
-        layout.addWidget(splitter, 1)
-        self.setCentralWidget(container)
 
     def _apply_layout(self, name: str) -> None:
         for w in (*self.views.values(), self.view3d):
-            w.setParent(None)
+            self.view_grid.removeWidget(w)
+            w.hide()
+        for i in range(3):
+            self.view_grid.setRowStretch(i, 0)
+            self.view_grid.setColumnStretch(i, 0)
         if name.startswith("1"):
-            for p in ("axial", "coronal", "sagittal"):
-                self.top_split.addWidget(self.views[p])
-            self.bottom_split.hide()
-            self.top_split.setSizes([1, 1, 1])
+            for col, p in enumerate(("axial", "sagittal", "coronal")):
+                self.view_grid.addWidget(self.views[p], 0, col)
+                self.view_grid.setColumnStretch(col, 1)
+            self.view_grid.setRowStretch(0, 1)
+            shown = list(self.views.values())
         else:
-            self.top_split.addWidget(self.views["axial"])
-            self.top_split.addWidget(self.views["coronal"])
-            self.bottom_split.addWidget(self.views["sagittal"])
-            self.bottom_split.addWidget(self.view3d)
-            self.bottom_split.show()
-            self.top_split.setSizes([1, 1])
-            self.bottom_split.setSizes([1, 1])
-        for w in (*self.views.values(), self.view3d):
+            # Equal quadrants: axial | sagittal / coronal | 3D
+            self.view_grid.addWidget(self.views["axial"], 0, 0)
+            self.view_grid.addWidget(self.views["sagittal"], 0, 1)
+            self.view_grid.addWidget(self.views["coronal"], 1, 0)
+            self.view_grid.addWidget(self.view3d, 1, 1)
+            for i in range(2):
+                self.view_grid.setRowStretch(i, 1)
+                self.view_grid.setColumnStretch(i, 1)
+            shown = [*self.views.values(), self.view3d]
+        for w in shown:
             w.show()
 
     def _build_study_dock(self) -> None:
@@ -241,7 +278,7 @@ class MainWindow(QMainWindow):
         self.load_button.clicked.connect(self.load_selected_series)
         lay.addWidget(self.load_button)
         dock.setWidget(w)
-        dock.setMinimumWidth(360)
+        dock.setMinimumWidth(250)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
         self.study_dock = dock
 
@@ -249,11 +286,17 @@ class MainWindow(QMainWindow):
         dock = QDockWidget("C · Segmentation and landmarks", self)
         dock.setObjectName("seg_dock")
         tabs = QTabWidget()
-        tabs.addTab(self._build_segmentation_tab(), "Segmentation")
-        tabs.addTab(self._build_landmark_tab(), "Landmarks / refinement")
+        for page, title in ((self._build_segmentation_tab(), "Segmentation"), (self._build_landmark_tab(), "Landmarks / refinement")):
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QScrollArea.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            scroll.setWidget(page)
+            tabs.addTab(scroll, title)
         dock.setWidget(tabs)
-        dock.setMinimumWidth(380)
+        dock.setMinimumWidth(300)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self.seg_dock = dock
         self.right_tabs = tabs
 
     def _build_segmentation_tab(self) -> QWidget:
@@ -271,6 +314,7 @@ class MainWindow(QMainWindow):
         self.model_desc.setStyleSheet("color:#9aa3ad")
         f1.addWidget(self.model_desc)
         self.model_status = QLabel()
+        self.model_status.setWordWrap(True)
         f1.addWidget(self.model_status)
         row = QHBoxLayout()
         self.license_button = QPushButton("Licence…")
@@ -288,7 +332,9 @@ class MainWindow(QMainWindow):
         self.threads_spin.setRange(1, max(1, os.cpu_count() or 1))
         self.threads_spin.setValue(max(1, (os.cpu_count() or 2) - 1))
         f2.addRow("CPU threads:", self.threads_spin)
-        f2.addRow(QLabel("<small>Inference runs on the CPU in a separate process. Expect several minutes per study.</small>"))
+        cpu_note = QLabel("<small>Inference runs on the CPU in a separate process. Expect several minutes per study.</small>")
+        cpu_note.setWordWrap(True)
+        f2.addRow(cpu_note)
         lay.addWidget(g2)
 
         g3 = QGroupBox("3 · Run")
@@ -303,6 +349,13 @@ class MainWindow(QMainWindow):
         row.addWidget(self.run_button)
         row.addWidget(self.cancel_button)
         f3.addLayout(row)
+        self.auto_run_check = QCheckBox("Run automatically after loading")
+        self.auto_run_check.setToolTip(
+            "Runs the chamber model, then the vessel/appendage model if installed, then proposes the valve and ostial planes."
+        )
+        self.auto_run_check.setChecked(self.settings.value("auto_run", True, type=bool))
+        self.auto_run_check.toggled.connect(lambda on: self.settings.setValue("auto_run", on))
+        f3.addWidget(self.auto_run_check)
         self.stage_label = QLabel("Idle")
         self.stage_label.setWordWrap(True)
         f3.addWidget(self.stage_label)
@@ -314,6 +367,8 @@ class MainWindow(QMainWindow):
         self.run_log.setReadOnly(True)
         self.run_log.setMaximumBlockCount(4000)
         self.run_log.setPlaceholderText("Processing log")
+        self.run_log.setMinimumHeight(90)
+        self.run_log.setMaximumHeight(170)
         f3.addWidget(self.run_log, 1)
         lay.addWidget(g3, 1)
 
@@ -331,7 +386,7 @@ class MainWindow(QMainWindow):
             cb.setIcon(_swatch(s.color))
             cb.setChecked(True)
             cb.toggled.connect(lambda on, code=s.code: self.state.set_code_visible(code, on))
-            grid.addWidget(cb, idx // 4, idx % 4)
+            grid.addWidget(cb, idx // 3, idx % 3)
             self.structure_checks[s.key] = cb
         f4.addLayout(grid)
         row = QHBoxLayout()
@@ -349,7 +404,8 @@ class MainWindow(QMainWindow):
 
         g5 = QGroupBox("5 · Export")
         f5 = QVBoxLayout(g5)
-        self.include_ct_check = QCheckBox("Include CT volume (NIfTI, no DICOM header)")
+        self.include_ct_check = QCheckBox("Include CT volume (NIfTI)")
+        self.include_ct_check.setToolTip("Adds the CT as NIfTI (no DICOM header) to the export")
         f5.addWidget(self.include_ct_check)
         self.export_button = QPushButton("Export results…")
         self.export_button.clicked.connect(self.export)
@@ -366,10 +422,10 @@ class MainWindow(QMainWindow):
         )
         info.setWordWrap(True)
         lay.addWidget(info)
-        row = QHBoxLayout()
         b = QPushButton("Propose from AI masks")
         b.clicked.connect(self.propose_landmarks)
-        row.addWidget(b)
+        lay.addWidget(b)
+        row = QHBoxLayout()
         self.new_kind = QComboBox()
         for k in KINDS:
             self.new_kind.addItem(k.name, k.kind)
@@ -384,7 +440,8 @@ class MainWindow(QMainWindow):
         self.landmark_tree.itemSelectionChanged.connect(self._landmark_selected)
         self.landmark_tree.itemChanged.connect(self._landmark_item_changed)
         lay.addWidget(self.landmark_tree, 1)
-        self.edit_check = QCheckBox("Edit points in views (drag; Shift+click adds to selected)")
+        self.edit_check = QCheckBox("Edit points in views")
+        self.edit_check.setToolTip("Drag points in the MPR views; Shift+click adds a point to the selected landmark")
         self.edit_check.toggled.connect(self._toggle_edit)
         lay.addWidget(self.edit_check)
         grid = QGridLayout()
@@ -403,7 +460,8 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(fn)
             grid.addWidget(btn, idx // 2, idx % 2)
         lay.addLayout(grid)
-        self.subtract_aux_check = QCheckBox("Also subtract LAA / pulmonary vein / SVC / IVC labels (auxiliary model)")
+        self.subtract_aux_check = QCheckBox("Also remove LAA, PV, SVC, IVC")
+        self.subtract_aux_check.setToolTip("Subtract the vessel / appendage labels of the auxiliary model from LA and RA")
         lay.addWidget(self.subtract_aux_check)
         apply = QPushButton("Apply refinement → refined mask")
         apply.setStyleSheet("font-weight:bold")
@@ -416,10 +474,10 @@ class MainWindow(QMainWindow):
         return w
 
     def _build_results_dock(self) -> None:
-        dock = QDockWidget("D · Quantification and quality control", self)
+        dock = QDockWidget("D · Results and QC", self)
         dock.setObjectName("results_dock")
         w = QWidget()
-        lay = QHBoxLayout(w)
+        lay = QVBoxLayout(w)
         left = QVBoxLayout()
         self.results_table = QTableWidget(0, 5)
         self.results_table.setHorizontalHeaderLabels(["Structure", "AI raw", "Refined", "Unit", "Voxels (AI)"])
@@ -440,7 +498,10 @@ class MainWindow(QMainWindow):
         right.addWidget(self.qc_list, 1)
         lay.addLayout(right, 2)
         dock.setWidget(w)
-        self.addDockWidget(Qt.BottomDockWidgetArea, dock)
+        # Tabbed with the segmentation panel on the right, so the four views keep the full height.
+        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self.tabifyDockWidget(self.seg_dock, dock)
+        self.seg_dock.raise_()
         self.results_dock = dock
 
     def _build_menus(self) -> None:
@@ -521,9 +582,10 @@ class MainWindow(QMainWindow):
         ras = lps_to_ras(lps)
         hu = self.state.value_at_cursor()
         self.cursor_label.setText(
-            f"RAS ({ras[0]:.1f}, {ras[1]:.1f}, {ras[2]:.1f}) mm   LPS ({lps[0]:.1f}, {lps[1]:.1f}, {lps[2]:.1f}) mm   "
+            f"RAS ({ras[0]:.1f}, {ras[1]:.1f}, {ras[2]:.1f}) mm   "
             f"{'' if hu is None else f'{hu:.0f} HU'}"
         )
+        self.cursor_label.setToolTip(f"LPS ({lps[0]:.1f}, {lps[1]:.1f}, {lps[2]:.1f}) mm")
 
     # ------------------------------------------------------------------ import
     def import_folder(self) -> None:
@@ -647,6 +709,38 @@ class MainWindow(QMainWindow):
         if ct.warnings:
             self.series_details.appendPlainText("\nLoaded with warnings:\n" + "\n".join(ct.warnings))
         self._refresh_model_status()
+        if self.auto_run_check.isChecked():
+            self._start_auto_chain()
+
+    # ------------------------------------------------------------------ automatic pipeline
+    def _start_auto_chain(self) -> None:
+        """Chamber model, then (if installed) the vessel/appendage model, then landmark proposal."""
+        chain = []
+        for spec in MODELS:
+            try:
+                ready = totalseg.availability(spec).state(spec) == totalseg.ModelState.READY
+            except Exception:  # noqa: BLE001
+                ready = False
+            if ready:
+                chain.append(spec.id)
+        if not chain:
+            self.stage_label.setText(
+                "Automatic segmentation skipped: no model is ready. Enter the licence and install the weights above."
+            )
+            self.right_tabs.setCurrentIndex(0)
+            return
+        self.auto_chain = chain
+        self._status("Running AI segmentation automatically (CPU, several minutes)…", busy=False)
+        self._run_next_auto()
+
+    def _run_next_auto(self) -> None:
+        if not self.auto_chain:
+            if self.session.ai is not None:
+                self.results_dock.raise_()
+                self.propose_landmarks()
+            return
+        model_id = self.auto_chain.pop(0)
+        self.run_segmentation(MODELS_BY_ID[model_id])
 
     # ------------------------------------------------------------------ model management
     def current_model(self) -> ModelSpec:
@@ -773,6 +867,7 @@ class MainWindow(QMainWindow):
             self.stage_label.setText("Licence accepted." if kind == "license" else "Model weights installed.")
         else:
             msg = errors[-1] if errors else f"exit code {code}"
+            self.auto_chain = []
             if kind == "run":
                 self._set_model_state(totalseg.ModelState.FAILED, "")
                 self.stage_label.setText("Inference failed: " + msg)
@@ -782,11 +877,15 @@ class MainWindow(QMainWindow):
         self._refresh_model_status()
 
     # ------------------------------------------------------------------ inference
-    def run_segmentation(self) -> None:
+    def run_segmentation(self, spec: ModelSpec | None = None) -> None:
         if self.session.ct is None:
             QMessageBox.information(self, APPLICATION_NAME, "Load a CT series first.")
             return
-        spec = self.current_model()
+        if not isinstance(spec, ModelSpec):  # button clicks pass a bool
+            spec = self.current_model()
+            self.auto_chain = []
+        self.run_spec = spec
+        self.stage_label.setText(f"{spec.name}: preparing…")
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.run_dir = runs_dir() / f"{self.session.ct.pseudonym}_{spec.task}_{stamp}"
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -819,7 +918,7 @@ class MainWindow(QMainWindow):
         self._run_task(Task(write), written)
 
     def _load_inference_output(self, elapsed: float) -> None:
-        spec = self.current_model()
+        spec = self.run_spec or self.current_model()
         ct = self.session.ct
         out = self.run_dir / "model_output.nii.gz"
         prov = {
@@ -848,8 +947,11 @@ class MainWindow(QMainWindow):
             self._set_model_state(totalseg.ModelState.LOADED, f"— {len(result.present_keys())} structures")
             self.stage_label.setText("Segmentation loaded. " + " ".join(result.geometry_notes))
             self.run_button.setEnabled(True)
+            self.view3d.render_surfaces()
+            self._run_next_auto()
 
         def fail(msg):
+            self.auto_chain = []
             self._set_model_state(totalseg.ModelState.FAILED, "")
             self.stage_label.setText("Could not load the model output: " + msg)
             QMessageBox.critical(self, APPLICATION_NAME, "Could not load the model output:\n\n" + msg)
@@ -1155,5 +1257,5 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             self.worker.kill()
-        self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.setValue("geometry_v2", self.saveGeometry())
         super().closeEvent(event)

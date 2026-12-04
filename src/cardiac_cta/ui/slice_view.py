@@ -7,7 +7,9 @@ nearest neighbour). In the initial orientation this is exactly the axial,
 coronal and sagittal plane of the volume.
 
 Mouse
-  left click/drag ........ move crosshair (all views follow)
+  left drag up/down ...... scroll through slices (drag on the image, away from the crosshair)
+  left click ............. move the crosshair to that point (all views follow)
+  drag the crosshair ..... grab the centre or a line to move the crosshair
   drag a round handle .... rotate the crosshair; the other two planes rotate
                            about this view's normal (this view does not rotate)
   right drag ............. window (horizontal) / level (vertical)
@@ -38,6 +40,9 @@ LANDMARK_COLORS = {STATUS_PROPOSED: QColor(255, 170, 0), STATUS_VALIDATED: QColo
 DEFAULT_LANDMARK_COLOR = QColor(255, 90, 220)
 MAX_RENDER_PIXELS = 900  # longest side sampled; larger widgets are upscaled smoothly
 HANDLE_RADIUS = 6
+CLICK_SLOP_PX = 4  # movement below this is a click, not a drag
+SCROLL_PX_PER_SLICE = 4  # vertical drag distance per slice
+LINE_GRAB_PX = 6  # distance from a crosshair line that grabs it
 HANDLE_FRACTION = 0.36  # handle distance from the crosshair centre, fraction of the shorter widget side
 
 
@@ -64,6 +69,7 @@ class SliceView(QWidget):
         self._drag_pan = QPointF()
         self._drag_point: tuple[object, int] | None = None
         self._rot_angle = 0.0
+        self._scroll_done = 0
         self._lut = np.array(lut_rgba(255), dtype=np.uint8)
         self._buffer: np.ndarray | None = None
         self.setMinimumSize(220, 220)
@@ -360,6 +366,17 @@ class SliceView(QWidget):
                 return q
         return None
 
+    def _near_crosshair(self, pos: QPointF) -> bool:
+        """True on the crosshair centre or within LINE_GRAB_PX of one of its lines."""
+        c = self.lps_to_widget(self.state.cursor_lps)
+        rx, ry = pos.x() - c.x(), pos.y() - c.y()
+        if math.hypot(rx, ry) <= 14:
+            return True
+        for _q, d in self.crosshair_lines():
+            if abs(rx * d[1] - ry * d[0]) <= LINE_GRAB_PX:
+                return True
+        return False
+
     def _pick_landmark_point(self, pos: QPointF):
         near = self._near_mm()
         best, best_d = None, 9.0
@@ -405,8 +422,13 @@ class SliceView(QWidget):
                 self._rot_angle = self._angle_from_cursor(pos)
                 self.setCursor(Qt.ClosedHandCursor)
                 return
-            self._drag_mode = "cursor"
-            self.state.set_cursor_lps(self.widget_to_lps(pos))
+            if self._near_crosshair(pos):
+                self._drag_mode = "cursor"
+                self.state.set_cursor_lps(self.widget_to_lps(pos))
+                return
+            # Undecided until the mouse moves: a click moves the crosshair, a vertical drag scrolls.
+            self._drag_mode = "press"
+            self._scroll_done = 0
         elif event.button() == Qt.RightButton:
             self._drag_mode, self._drag_wl = "wl", (self.state.window_center, self.state.window_width)
         elif event.button() == Qt.MiddleButton:
@@ -420,7 +442,16 @@ class SliceView(QWidget):
             self.setCursor(Qt.OpenHandCursor if self._handle_at(pos) else Qt.CrossCursor)
             return
         delta = pos - self._drag_start
-        if self._drag_mode == "cursor":
+        if self._drag_mode == "press" and math.hypot(delta.x(), delta.y()) > CLICK_SLOP_PX:
+            self._drag_mode = "scroll"
+            self.setCursor(Qt.SizeVerCursor)
+        if self._drag_mode == "scroll":
+            # Dragging up moves the same way as wheel-up; one slice per SCROLL_PX_PER_SLICE pixels.
+            target = int(-delta.y() / SCROLL_PX_PER_SLICE)
+            if target != self._scroll_done:
+                self.scroll(target - self._scroll_done)
+                self._scroll_done = target
+        elif self._drag_mode == "cursor":
             self.state.set_cursor_lps(self.widget_to_lps(pos))
         elif self._drag_mode == "rotate":
             angle = self._angle_from_cursor(pos)
@@ -440,7 +471,11 @@ class SliceView(QWidget):
             lm.mark_edited()
             self.state.landmarksChanged.emit()
 
-    def mouseReleaseEvent(self, _event) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._drag_mode == "press":
+            self.state.set_cursor_lps(self.widget_to_lps(event.position()))
+        if self._drag_mode == "scroll":
+            self.setCursor(Qt.CrossCursor)
         if self._drag_mode == "point":
             self.landmarkEdited.emit()
         if self._drag_mode == "rotate":
