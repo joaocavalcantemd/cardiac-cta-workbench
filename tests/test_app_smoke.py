@@ -87,3 +87,13 @@ def test_worker_steps_parsing():
 
     m = STEPS_RE.search(" 38%|###7      | 3/8 [00:02<00:04,  1.22it/s]")
     assert m and (int(m.group(1)), int(m.group(2))) == (3, 8)
+
+
+def test_window_title_credits_jc_imaging(qapp):
+    from cardiac_cta.ui.dialogs import about_html
+    from cardiac_cta.ui.main_window import MainWindow
+
+    win = MainWindow()
+    assert win.windowTitle().endswith("research use only  ·  Created by JC Imaging, LLC.")
+    assert "Created by JC Imaging, LLC." in about_html()
+    win.close()

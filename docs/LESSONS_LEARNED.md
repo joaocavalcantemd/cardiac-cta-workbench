@@ -154,3 +154,5 @@ Read each request literally, and check the wording when a control is described.
 
 - 2026-12-04: progress bar labels on the study list are bold and black (study rows 30 px tall); Joao first asked for 14 pt, then settled on 11 pt after seeing it, on a light track, with brighter
   spectrum colours so black text reads at any %. Series that were never analysed no longer add "; –" to the label.
+- 2026-12-04: window title (and About box) end with "· Created by JC Imaging, LLC." (`version.CREATED_BY`), matching
+  the style of Joao's other app.

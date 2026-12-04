@@ -72,7 +72,7 @@ from cardiac_cta.ui.dialogs import HELP_HTML, LicenseDialog, TextDialog, about_h
 from cardiac_cta.ui.slice_view import SliceView
 from cardiac_cta.ui.tasks import Task, WorkerProcess, start_task
 from cardiac_cta.ui.viewer_state import WL_PRESETS, ViewerState
-from cardiac_cta.version import APPLICATION_NAME, RESEARCH_DISCLAIMER, __version__
+from cardiac_cta.version import APPLICATION_NAME, CREATED_BY, RESEARCH_DISCLAIMER, __version__
 
 log = get_logger("ui.main")
 
@@ -200,7 +200,7 @@ class SegmentationProgress(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle(f"{APPLICATION_NAME} {__version__}  —  research use only")
+        self.setWindowTitle(f"{APPLICATION_NAME} {__version__}  —  research use only  ·  {CREATED_BY}")
         self.settings = QSettings("CardiacCTAWorkbench", "Workbench")
         self.session = Session()
         self.state = ViewerState()

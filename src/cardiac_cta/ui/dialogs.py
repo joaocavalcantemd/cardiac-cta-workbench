@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from cardiac_cta.segmentation.models import ModelSpec
 from cardiac_cta.segmentation.totalseg import license_format_ok
-from cardiac_cta.version import APPLICATION_NAME, RESEARCH_DISCLAIMER, __version__
+from cardiac_cta.version import APPLICATION_NAME, CREATED_BY, RESEARCH_DISCLAIMER, __version__
 
 
 class LicenseDialog(QDialog):
@@ -118,7 +118,7 @@ def about_html(versions: dict | None = None) -> str:
     )
     vers = "".join(f"<li>{k}: {v}</li>" for k, v in (versions or {}).items())
     return (
-        f"<h2>{APPLICATION_NAME} {__version__}</h2><p><b>{RESEARCH_DISCLAIMER}</b></p>"
+        f"<h2>{APPLICATION_NAME} {__version__}</h2><p>{CREATED_BY}</p><p><b>{RESEARCH_DISCLAIMER}</b></p>"
         "<p>All processing runs locally. Patient images are never uploaded. Network access is used only to download "
         "model weights and to validate a TotalSegmentator licence number, when you ask for it.</p>"
         f"<h3>Models</h3><ul>{rows}</ul>"
