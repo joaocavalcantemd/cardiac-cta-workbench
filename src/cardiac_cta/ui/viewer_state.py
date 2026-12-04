@@ -53,6 +53,8 @@ class ViewerState(QObject):
     overlayChanged = Signal()
     landmarksChanged = Signal()
     orientationChanged = Signal()
+    zoomChanged = Signal(float, float)  # old, new (shared by the three MPR views)
+    panReset = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -67,8 +69,20 @@ class ViewerState(QObject):
         self.landmarks: list[Landmark] = []
         self.active_landmark: Landmark | None = None
         self.edit_landmarks = False
+        self.zoom = 1.0
         self.bases: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         self.reset_orientation(emit=False)
+
+    def reset_zoom_pan(self) -> None:
+        self.set_zoom(1.0)
+        self.panReset.emit()
+
+    def set_zoom(self, zoom: float) -> None:
+        zoom = float(np.clip(zoom, 0.25, 30.0))
+        if abs(zoom - self.zoom) < 1e-9:
+            return
+        old, self.zoom = self.zoom, zoom
+        self.zoomChanged.emit(old, zoom)
 
     # Volume ----------------------------------------------------------------------------------
     def set_volume(self, volume: np.ndarray, grid: DisplayGrid, owner: object = None) -> None:

@@ -14,7 +14,8 @@ Mouse
                            about this view's normal (this view does not rotate)
   right drag ............. window (horizontal) / level (vertical)
   middle drag, Ctrl+left . pan
-  wheel / Up / Down ...... scroll along the plane normal; Ctrl+wheel zooms
+  wheel .................. zoom all three views together, about the crosshair (roll down = zoom in)
+  Up / Down, Ctrl+wheel .. scroll along the plane normal
   landmark edit mode ..... drag points; Shift+click adds to the selected landmark
 Keys: R resets zoom/pan, O resets the crosshair orientation.
 """
@@ -61,7 +62,6 @@ class SliceView(QWidget):
         super().__init__(parent)
         self.plane = plane
         self.state = state
-        self.zoom = 1.0
         self.pan = QPointF(0, 0)
         self._drag_mode: str | None = None
         self._drag_start = QPointF()
@@ -86,6 +86,8 @@ class SliceView(QWidget):
         ):
             sig.connect(self.update)
         state.volumeChanged.connect(self.reset_view)
+        state.zoomChanged.connect(self._zoom_changed)
+        state.panReset.connect(self._pan_reset)
 
     # Plane geometry --------------------------------------------------------------------------
     def basis(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -105,7 +107,7 @@ class SliceView(QWidget):
         ext_u = float(np.abs(u) @ ext)
         ext_v = float(np.abs(v) @ ext)
         fit = min(self.width() / max(ext_u, 1e-6), self.height() / max(ext_v, 1e-6))
-        return fit * self.zoom
+        return fit * self.state.zoom
 
     def _screen_centre(self) -> QPointF:
         return QPointF(self.width() / 2 + self.pan.x(), self.height() / 2 + self.pan.y())
@@ -130,9 +132,28 @@ class SliceView(QWidget):
         return float(abs((np.asarray(lps) - self.state.cursor_lps) @ n))
 
     # View control ----------------------------------------------------------------------------
+    @property
+    def zoom(self) -> float:
+        return self.state.zoom
+
     def reset_view(self) -> None:
-        self.zoom = 1.0
+        """Zoom 1 and no pan in all three views (zoom is shared)."""
+        self.state.reset_zoom_pan()
+
+    def _pan_reset(self) -> None:
         self.pan = QPointF(0, 0)
+        self.update()
+
+    def _zoom_changed(self, old: float, new: float) -> None:
+        """Keep the crosshair at the same screen position while the shared zoom changes."""
+        if self.state.grid is None or old <= 0:
+            self.update()
+            return
+        c = self._screen_centre()
+        p_new = self.lps_to_widget(self.state.cursor_lps)  # already at the new zoom
+        # position the crosshair had at the old zoom: centre + (p_new - centre) * old / new
+        p_old = QPointF(c.x() + (p_new.x() - c.x()) * old / new, c.y() + (p_new.y() - c.y()) * old / new)
+        self.pan = self.pan + (p_old - p_new)
         self.update()
 
     def scroll(self, steps: int) -> None:
@@ -489,10 +510,11 @@ class SliceView(QWidget):
         dy = event.angleDelta().y()
         steps = int(np.sign(dy)) if dy else 0
         if event.modifiers() & Qt.ControlModifier:
-            self.zoom = float(np.clip(self.zoom * (1.15 if steps > 0 else 1 / 1.15), 0.25, 30.0))
-            self.update()
+            if steps:
+                self.scroll(steps)
         elif steps:
-            self.scroll(steps)
+            # Rolling the wheel down (towards you) zooms in; all three MPR views share the zoom.
+            self.state.set_zoom(self.state.zoom * (1.15 if steps < 0 else 1 / 1.15))
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         key = event.key()

@@ -48,10 +48,10 @@ three large panels). The window opens maximized and always fits the screen.
 
 | Action | Mouse / key |
 |---|---|
-| Scroll slices | **hold the left button and drag up/down** on the image; also wheel, ↑/↓, PgUp/PgDn |
+| Scroll slices | **hold the left button and drag up/down** on the image; also ↑/↓, PgUp/PgDn, Ctrl + wheel |
 | Move crosshair (all views follow) | left click, or grab the crosshair centre or a line and drag |
 | Rotate crosshair (double-oblique) | drag a **round handle** on a crosshair line |
-| Zoom | Ctrl + wheel |
+| Zoom (all three MPR views together, centred on the crosshair) | wheel: roll down to zoom in, up to zoom out |
 | Pan | middle drag or Ctrl + left drag |
 | Window / level | right drag (horizontal = width, vertical = level) or *Window preset* |
 | Reset zoom/pan · reset rotation · centre crosshair | R · O · C (or *Fit*, *Reset rotation*, *View* menu) |

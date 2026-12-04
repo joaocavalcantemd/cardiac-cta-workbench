@@ -174,3 +174,26 @@ def test_volume_rendering_input_is_downsampled_and_placed():
     prop = cardiac_vr_property(150)
     assert prop.GetScalarOpacity().GetValue(0) == 0.0  # soft tissue transparent
     assert prop.GetScalarOpacity().GetValue(500) > 0.3  # contrast blood pool visible
+
+
+def test_wheel_zoom_is_shared_and_keeps_crosshair_fixed(views):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QWheelEvent
+
+    state, vs = views
+    state.set_cursor_lps(np.array(MARKER_LPS))
+    before = {p: v.lps_to_widget(state.cursor_lps) for p, v in vs.items()}
+    k0 = state.cursor_index()[2]
+    view = vs["axial"]
+    pos = QPointF(50, 50)
+    ev = QWheelEvent(pos, view.mapToGlobal(pos), QPoint(0, 0), QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
+                     Qt.NoScrollPhase, False)
+    view.wheelEvent(ev)  # roll down = zoom in
+    assert state.zoom > 1.1
+    assert all(v.zoom == state.zoom for v in vs.values())
+    for p, v in vs.items():
+        after = v.lps_to_widget(state.cursor_lps)
+        assert abs(after.x() - before[p].x()) < 1e-6 and abs(after.y() - before[p].y()) < 1e-6
+    assert state.cursor_index()[2] == k0  # zoom does not change the slice
+    vs["coronal"].reset_view()
+    assert state.zoom == 1.0 and all(v.pan == QPointF(0, 0) for v in vs.values())
