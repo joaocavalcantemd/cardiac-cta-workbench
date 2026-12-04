@@ -483,7 +483,7 @@ def build_series(records: list[DicomFileRecord]) -> list[SeriesInfo]:
                 groups = [(_phase_label(key, v), g) for v, g in sorted(phases.items(), key=lambda kv: _sort_value(kv[0]))]
                 warnings = warnings + [
                     f"Multiphase series split into {len(groups)} phases by {key.replace('_', ' ')}. "
-                    "Each phase is analysed independently in this release."
+                    "Use the 4D function tab to segment all phases and compute EDV, ESV and EF."
                 ]
         for phase_label, group in groups:
             g_status, g_reasons, g_warnings = status, list(reasons), list(warnings)

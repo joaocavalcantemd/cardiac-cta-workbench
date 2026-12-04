@@ -118,3 +118,60 @@ def test_postprocess_phase_refines_with_annulus_planes(tmp_path):
     assert pr.status == "done"
     assert any(lm.kind == "mitral" for lm in landmarks)
     assert pr.volumes["LV"] <= pr.volumes_raw["LV"] and pr.volumes["LV"] > 0
+
+
+def test_fourd_panel_runs_all_phases_with_stub_worker(qapp, tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    from PySide6.QtCore import QEventLoop, QThreadPool, QTimer
+
+    from cardiac_cta.dicom.scanner import scan_path
+    from cardiac_cta.segmentation import totalseg
+    from cardiac_cta.synthetic import write_series
+    from cardiac_cta.ui.main_window import MainWindow
+
+    write_series(tmp_path / "mp", phases=tuple(float(t) for t in (0, 100, 200, 300, 400, 500)), n_slices=24)
+    series = scan_path(tmp_path / "mp")
+
+    class Ready:
+        license_masked = "****"
+        weights_missing: tuple = ()
+
+        def state(self, spec):
+            return totalseg.ModelState.READY
+
+    fake = str(Path(__file__).with_name("fake_worker.py"))
+    monkeypatch.setattr(totalseg, "availability", lambda spec: Ready())
+    monkeypatch.setattr(totalseg, "worker_command", lambda *a: [sys.executable, fake, *a])
+    win = MainWindow()
+    win.auto_run_check.setChecked(False)
+    win.fourd.set_series(series)
+    assert win.fourd.series_combo.count() == 1 and len(win.fourd.phases) == 6
+    win.fourd.selection_combo.setCurrentIndex(win.fourd.selection_combo.findData("all"))
+    win.fourd.start()
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.timeout.connect(lambda: (not win.fourd.is_running() and win.fourd.run_button.isEnabled()) and loop.quit())
+    timer.start(100)
+    QTimer.singleShot(120_000, loop.quit)
+    loop.exec()
+    QThreadPool.globalInstance().waitForDone(10_000)
+    assert [p.status for p in win.fourd.phases] == ["done"] * 6, [p.message for p in win.fourd.phases]
+    lv = win.fourd.functions["LV"]
+    rv = win.fourd.functions["RV"]
+    assert lv.ed_index == 0 and lv.es_index == 3
+    assert rv.es_index != lv.es_index  # each ventricle has its own ES
+    assert lv.ef is not None and 0 < lv.ef < 100
+    assert "EF" in win.fourd.function_label.text()
+    # user adjusts LV ES to phase 2: values follow and are flagged
+    ed, es = win.fourd.ed_es["LV"]
+    es.setCurrentIndex(es.findData(2))
+    win.fourd._ed_es_chosen("LV")
+    assert win.fourd.functions["LV"].es_index == 2 and win.fourd.functions["LV"].adjusted
+    img = win.fourd.curve.grab().toImage()
+    assert not img.isNull()
+    # results survive a restart of the panel (resume from the run folder)
+    win.fourd._series_changed()
+    assert all(p.status == "done" for p in win.fourd.phases)
+    win.close()

@@ -174,6 +174,8 @@ class View3D(QWidget):
     def _ensure_widget(self) -> bool:
         if self.vtk_widget is not None:
             return True
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return False  # no OpenGL context in headless runs
         try:
             import vtk
             from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor

@@ -217,6 +217,7 @@ class MainWindow(QMainWindow):
         self._build_study_dock()
         self._build_right_dock()
         self._build_results_dock()
+        self._build_fourd_dock()
         self._build_menus()
         self.status_label = QLabel("Ready. Import a DICOM folder or ZIP to begin.")
         self.status_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -618,6 +619,56 @@ class MainWindow(QMainWindow):
         self.seg_dock.raise_()
         self.results_dock = dock
 
+    def _build_fourd_dock(self) -> None:
+        from cardiac_cta.ui.fourd_panel import FourDPanel
+
+        dock = QDockWidget("E · 4D function", self)
+        dock.setObjectName("fourd_dock")
+        self.fourd = FourDPanel(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(self.fourd)
+        dock.setWidget(scroll)
+        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self.tabifyDockWidget(self.results_dock, dock)
+        self.seg_dock.raise_()
+        self.fourd_dock = dock
+
+    def load_phase_result(self, info, run_dir: Path) -> None:
+        """Show one analysed phase of a 4D run: its CT, AI masks and refined masks (no new segmentation)."""
+        if self.worker is not None and self.worker.is_running():
+            QMessageBox.warning(self, APPLICATION_NAME, "Wait for the running job to finish first.")
+            return
+        from cardiac_cta.landmarks.model import ANNULUS_KINDS
+        from cardiac_cta.segmentation.models import HEARTCHAMBERS_HIGHRES
+        from cardiac_cta.segmentation.result import MASK_KIND_REFINED, labels_from_array
+
+        self._status(f"Loading {info.display_name()} with its 4D segmentation …", busy=True)
+
+        def job(progress, cancelled):
+            ct = load_series(info, progress=progress, cancelled=cancelled)
+            session = Session()
+            session.set_ct(ct)
+            ai = load_model_output(run_dir / "model_output.nii.gz", ct.image, HEARTCHAMBERS_HIGHRES, {"run_folder": str(run_dir)})
+            session.ai = ai
+            ref_path = run_dir / "segmentation_refined_labels.nii.gz"
+            if ref_path.exists():
+                arr = sitk.GetArrayFromImage(sitk.ReadImage(str(ref_path)))
+                session.refined = labels_from_array(arr, ct.image, ai, MASK_KIND_REFINED)
+            session.landmarks = [lm for lm in session.propose_landmarks() if lm.kind in ANNULUS_KINDS]
+            return ct, session
+
+        def done(result):
+            self._series_loaded(result, auto=False)
+            self.overlay_combo.setCurrentText(OVERLAY_REFINED if self.session.refined is not None else OVERLAY_AI)
+            self._update_overlay()
+            self._update_results()
+            self.view3d.render_surfaces()
+
+        self._run_task(Task(job), done, on_progress=self._progress)
+
     def _build_menus(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
         for text, fn, key in (
@@ -643,7 +694,7 @@ class MainWindow(QMainWindow):
         act.triggered.connect(self.close)
         file_menu.addAction(act)
         view_menu = self.menuBar().addMenu("&View")
-        for dock in (self.study_dock, self.findChild(QDockWidget, "seg_dock"), self.results_dock):
+        for dock in (self.study_dock, self.seg_dock, self.results_dock, self.fourd_dock):
             view_menu.addAction(dock.toggleViewAction())
         view_menu.addSeparator()
         act = QAction("Centre crosshair in volume", self)
@@ -756,6 +807,7 @@ class MainWindow(QMainWindow):
                     item.setBackground(QBrush(QColor(40, 90, 60)))
                 self.series_table.setItem(row, col, item)
         self._update_study_info()
+        self.fourd.set_series(series)
         n_ok = sum(s.is_loadable for s in series)
         self._status(f"Found {len(series)} series ({n_ok} loadable CT stacks). Suggested series highlighted.", busy=False)
         if best is not None:
@@ -811,7 +863,7 @@ class MainWindow(QMainWindow):
 
         self._run_task(Task(job), self._series_loaded, on_progress=self._progress)
 
-    def _series_loaded(self, result) -> None:
+    def _series_loaded(self, result, auto: bool = True) -> None:
         ct, session = result
         self.session = session
         self.state.set_volume(np.asarray(session.display_array()), session.grid, owner=session.display_image)
@@ -828,7 +880,7 @@ class MainWindow(QMainWindow):
         if ct.warnings:
             self.series_details.appendPlainText("\nLoaded with warnings:\n" + "\n".join(ct.warnings))
         self._refresh_model_status()
-        if self.auto_run_check.isChecked():
+        if auto and self.auto_run_check.isChecked() and not self.fourd.is_running():
             self._start_auto_chain()
 
     # ------------------------------------------------------------------ automatic pipeline

@@ -1,0 +1,515 @@
+"""4D (multiphase) panel: segment every phase, plot volume-time curves, choose ED / ES per ventricle, report function.
+
+Each phase is processed in turn: read the phase from DICOM, run the chamber model in the worker process, refine
+with the auto-proposed annular planes and store the per-phase result in the run folder (so an interrupted run
+resumes where it stopped). Only one phase's images are held in memory at a time.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from pathlib import Path
+
+import SimpleITK as sitk
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from cardiac_cta import fourd
+from cardiac_cta.dicom.loader import load_series
+from cardiac_cta.labels import BY_KEY
+from cardiac_cta.logging_config import get_logger
+from cardiac_cta.paths import runs_dir
+from cardiac_cta.segmentation import totalseg
+from cardiac_cta.segmentation.models import HEARTCHAMBERS_HIGHRES
+from cardiac_cta.ui.tasks import Task, WorkerProcess
+
+log = get_logger("ui.fourd")
+CURVE_COLORS = {k: QColor(*BY_KEY[k].color) for k in fourd.CURVE_KEYS}
+
+
+class VolumeCurve(QWidget):
+    """Volume (mL) against % R-R for LV, RV, LA, RA; ED / ES markers per ventricle; click selects a phase."""
+
+    phaseClicked = Signal(int)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.phases: list[fourd.PhaseResult] = []
+        self.functions: dict[str, fourd.VentricleFunction] = {}
+        self.current: int | None = None
+        self.setMinimumHeight(190)
+        self._xy: list[tuple[int, float]] = []  # (phase index, x pixel)
+
+    def set_data(self, phases, functions, current=None) -> None:
+        self.phases, self.functions, self.current = phases, functions, current
+        self.update()
+
+    def _x_of(self, i: int, n: int) -> float:
+        p = self.phases[i].percent
+        return p if p is not None else 100.0 * i / max(n, 1)
+
+    def paintEvent(self, _e) -> None:  # noqa: N802
+        qp = QPainter(self)
+        qp.setRenderHint(QPainter.Antialiasing)
+        qp.fillRect(self.rect(), QColor(14, 16, 22))
+        left, right, top, bottom = 44, 10, 18, 26
+        plot = QRectF(left, top, max(10, self.width() - left - right), max(10, self.height() - top - bottom))
+        done = [(i, p) for i, p in enumerate(self.phases) if p.status == "done"]
+        qp.setPen(QColor(150, 155, 165))
+        qp.setFont(QFont(self.font().family(), 8))
+        if not done:
+            qp.drawText(self.rect(), Qt.AlignCenter, "Volume-time curves appear here as phases finish")
+            return
+        n = len(self.phases)
+        vals = [p.volumes.get(k) for _, p in done for k in fourd.CURVE_KEYS if p.volumes.get(k)]
+        vmax = max(vals) * 1.08 if vals else 100.0
+        vmin = 0.0
+        xs = [self._x_of(i, n) for i in range(n)]
+        xmin, xmax = (0.0, 100.0) if all(p.percent is not None for p in self.phases) else (min(xs), max(xs) or 1)
+
+        def to_px(x, v):
+            return QPointF(plot.left() + (x - xmin) / max(xmax - xmin, 1e-6) * plot.width(),
+                           plot.bottom() - (v - vmin) / max(vmax - vmin, 1e-6) * plot.height())
+
+        # axes and grid
+        qp.setPen(QPen(QColor(55, 60, 70), 1))
+        for frac in (0.25, 0.5, 0.75, 1.0):
+            y = plot.bottom() - frac * plot.height()
+            qp.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
+            qp.drawText(QRectF(0, y - 7, left - 4, 14), Qt.AlignRight | Qt.AlignVCenter, f"{vmin + frac * (vmax - vmin):.0f}")
+        if all(p.percent is not None for p in self.phases):
+            ticks = [(x, f"{x}%") for x in range(0, 101, 20)]
+        else:  # no % R-R in the DICOM: phases in acquisition order
+            ticks = [(xs[i], str(i + 1)) for i in range(0, n, max(1, n // 6))]
+        for x, text in ticks:
+            px = to_px(x, 0).x()
+            qp.drawText(QRectF(px - 18, plot.bottom() + 4, 36, 14), Qt.AlignCenter, text)
+        qp.drawText(QRectF(0, 0, left + 40, 14), Qt.AlignLeft, "mL")
+        # current phase
+        if self.current is not None and self.current < n:
+            px = to_px(xs[self.current], 0).x()
+            qp.setPen(QPen(QColor(200, 200, 200, 120), 1, Qt.DashLine))
+            qp.drawLine(QPointF(px, plot.top()), QPointF(px, plot.bottom()))
+        # curves
+        for k in fourd.CURVE_KEYS:
+            pts = [(xs[i], p.volumes[k]) for i, p in done if p.volumes.get(k)]
+            if len(pts) < 1:
+                continue
+            path = QPainterPath()
+            for j, (x, v) in enumerate(pts):
+                (path.moveTo if j == 0 else path.lineTo)(to_px(x, v))
+            qp.setPen(QPen(CURVE_COLORS[k], 2 if k in fourd.VENTRICLES else 1.3))
+            qp.setBrush(Qt.NoBrush)
+            qp.drawPath(path)
+            qp.setBrush(CURVE_COLORS[k])
+            for x, v in pts:
+                qp.drawEllipse(to_px(x, v), 2.5, 2.5)
+        # ED / ES markers
+        for k, f in self.functions.items():
+            for tag, idx in (("ED", f.ed_index), ("ES", f.es_index)):
+                if idx is None or self.phases[idx].status != "done":
+                    continue
+                pt = to_px(xs[idx], self.phases[idx].volumes[k])
+                qp.setPen(QPen(QColor(255, 255, 255), 1.5))
+                qp.setBrush(CURVE_COLORS[k])
+                qp.drawEllipse(pt, 5, 5)
+                qp.setPen(CURVE_COLORS[k])
+                qp.drawText(QRectF(pt.x() - 30, pt.y() - (20 if tag == "ED" else -6), 60, 14), Qt.AlignCenter, f"{k} {tag}")
+        # legend
+        lx = plot.right() - 150
+        for j, k in enumerate(fourd.CURVE_KEYS):
+            qp.setPen(QPen(CURVE_COLORS[k], 2))
+            qp.drawLine(QPointF(lx + j * 38, 9), QPointF(lx + j * 38 + 12, 9))
+            qp.setPen(QColor(200, 200, 205))
+            qp.drawText(QPointF(lx + j * 38 + 15, 13), k)
+        self._xy = [(i, to_px(xs[i], 0).x()) for i in range(n)]
+        qp.end()
+
+    def mousePressEvent(self, e) -> None:  # noqa: N802
+        if not self._xy:
+            return
+        x = e.position().x()
+        i, px = min(self._xy, key=lambda t: abs(t[1] - x))
+        if abs(px - x) < 20 and self.phases[i].status == "done":
+            self.phaseClicked.emit(i)
+
+
+class FourDPanel(QWidget):
+    """Lives in the right dock. ``host`` is the main window (task runner, device/threads settings, viewer)."""
+
+    def __init__(self, host) -> None:
+        super().__init__()
+        self.host = host
+        self.groups: dict[str, list] = {}
+        self.infos: list = []
+        self.phases: list[fourd.PhaseResult] = []
+        self.functions: dict[str, fourd.VentricleFunction] = {}
+        self.queue: list[int] = []
+        self.out_dir: Path | None = None
+        self.worker: WorkerProcess | None = None
+        self.current_index: int | None = None
+        self._t0 = 0.0
+        self._phase_t0 = 0.0
+        self._manual: dict[str, tuple[int | None, int | None]] = {k: (None, None) for k in fourd.VENTRICLES}
+
+        lay = QVBoxLayout(self)
+        info = QLabel(
+            "<small>Segments every phase of a multiphase series with the chamber model, limits each mask with the "
+            "auto-proposed valve planes, and plots the volumes over the cardiac cycle. ED and ES are proposed per "
+            "ventricle (largest / smallest volume) and can be changed. EF is shown only with adequate cycle "
+            "coverage.</small>"
+        )
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        form = QFormLayout()
+        self.series_combo = QComboBox()
+        self.series_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.series_combo.setMinimumContentsLength(14)
+        self.series_combo.currentIndexChanged.connect(self._series_changed)
+        form.addRow("Series:", self.series_combo)
+        self.selection_combo = QComboBox()
+        self.selection_combo.addItem("Every 10 % (faster)", "step10")
+        self.selection_combo.addItem("All phases", "all")
+        self.selection_combo.addItem("Add neighbours of ED / ES", "extremes")
+        form.addRow("Phases:", self.selection_combo)
+        lay.addLayout(form)
+        row = QHBoxLayout()
+        self.run_button = QPushButton("Segment phases")
+        self.run_button.setStyleSheet("font-weight:bold")
+        self.run_button.clicked.connect(self.start)
+        self.cancel_button = QPushButton("Stop")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.stop)
+        row.addWidget(self.run_button)
+        row.addWidget(self.cancel_button)
+        lay.addLayout(row)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        lay.addWidget(self.progress)
+        self.status = QLabel("Scan a study with a multiphase series to begin.")
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+
+        self.curve = VolumeCurve()
+        self.curve.phaseClicked.connect(self.view_phase)
+        lay.addWidget(self.curve, 2)
+
+        sel = QFormLayout()
+        self.ed_es: dict[str, tuple[QComboBox, QComboBox]] = {}
+        for k in fourd.VENTRICLES:
+            r = QHBoxLayout()
+            ed, es = QComboBox(), QComboBox()
+            for c in (ed, es):
+                c.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                c.setMinimumContentsLength(6)
+            ed.activated.connect(lambda _i, key=k: self._ed_es_chosen(key))
+            es.activated.connect(lambda _i, key=k: self._ed_es_chosen(key))
+            r.addWidget(QLabel("ED"))
+            r.addWidget(ed, 1)
+            r.addWidget(QLabel("ES"))
+            r.addWidget(es, 1)
+            sel.addRow(f"{k}:", r)
+            self.ed_es[k] = (ed, es)
+        lay.addLayout(sel)
+        self.function_label = QLabel("")
+        self.function_label.setWordWrap(True)
+        self.function_label.setTextFormat(Qt.RichText)
+        lay.addWidget(self.function_label)
+
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(["Phase", "Status", "LV", "RV", "LA", "RA", "MYO"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.table.cellDoubleClicked.connect(lambda r, _c: self.view_phase(r))
+        lay.addWidget(self.table, 2)
+        row = QHBoxLayout()
+        view = QPushButton("View selected phase")
+        view.clicked.connect(lambda: self.view_phase(self.table.currentRow()))
+        export = QPushButton("Export 4D results…")
+        export.clicked.connect(self.export)
+        row.addWidget(view)
+        row.addWidget(export)
+        lay.addLayout(row)
+
+    # ------------------------------------------------------------------ series
+    def set_series(self, series: list) -> None:
+        self.groups = fourd.multiphase_groups(series)
+        self.series_combo.blockSignals(True)
+        self.series_combo.clear()
+        for uid, phases in self.groups.items():
+            s = phases[0]
+            self.series_combo.addItem(f"#{s.series_number} {s.description} ({len(phases)} phases)", uid)
+        self.series_combo.blockSignals(False)
+        if self.groups:
+            self.status.setText(f"{len(self.groups)} multiphase series found. Choose one and press Segment phases.")
+            self._series_changed()
+        else:
+            self.status.setText("No multiphase series in this study (a series with at least 3 phases is needed).")
+            self.infos, self.phases = [], []
+            self._refresh()
+
+    def _series_changed(self) -> None:
+        uid = self.series_combo.currentData()
+        if uid is None or self.is_running():
+            return
+        self.infos = self.groups[uid]
+        tag = hashlib.sha256(f"4d|{self.infos[0].study_uid}|{uid}".encode()).hexdigest()[:10]
+        self.out_dir = runs_dir() / f"4D_{tag}"
+        self.phases = []
+        for info in self.infos:
+            pr = fourd.PhaseResult(label=info.phase_label, percent=fourd.phase_percent(info.phase_label))
+            cached = self._phase_dir(pr, len(self.phases)) / "phase_result.json"
+            if cached.exists():
+                try:
+                    pr = fourd.PhaseResult(**json.loads(cached.read_text(encoding="utf-8")))
+                except (ValueError, TypeError):
+                    pass
+            self.phases.append(pr)
+        self._manual = {k: (None, None) for k in fourd.VENTRICLES}
+        self._refresh()
+
+    def _phase_dir(self, pr: fourd.PhaseResult, idx: int) -> Path:
+        name = f"phase_{pr.percent:05.1f}" if pr.percent is not None else f"phase_{idx:03d}"
+        return self.out_dir / name.replace(".", "_")
+
+    # ------------------------------------------------------------------ running
+    def is_running(self) -> bool:
+        return bool(self.queue) or (self.worker is not None and self.worker.is_running())
+
+    def start(self) -> None:
+        if not self.infos:
+            return
+        if self.host.worker is not None and self.host.worker.is_running():
+            QMessageBox.warning(self, "4D", "A segmentation is already running. Wait for it or cancel it first.")
+            return
+        spec = HEARTCHAMBERS_HIGHRES
+        if totalseg.availability(spec).state(spec) != totalseg.ModelState.READY:
+            QMessageBox.information(self, "4D", "The chamber model is not ready: enter the licence and install the weights in the Segmentation tab.")
+            return
+        mode = self.selection_combo.currentData()
+        pct = [p.percent for p in self.phases]
+        if mode == "all":
+            idx = list(range(len(self.phases)))
+        elif mode == "extremes":
+            done = {i: p.volumes.get("LV") for i, p in enumerate(self.phases) if p.status == "done" and p.volumes.get("LV")}
+            analysed = [i for i, p in enumerate(self.phases) if p.status == "done"]
+            idx = []
+            for k in fourd.VENTRICLES:
+                vols = {i: self.phases[i].volumes.get(k) for i in done if self.phases[i].volumes.get(k)}
+                idx += [i for i in fourd.neighbours_of_extremes(pct, analysed, vols) if i not in idx]
+            if not idx:
+                self.status.setText("No unanalysed neighbours of ED / ES left.")
+                return
+        else:
+            idx = fourd.default_phase_selection(pct)
+        self.queue = [i for i in idx if self.phases[i].status != "done"]
+        if not self.queue:
+            self.status.setText("All selected phases are already segmented (results are kept in the run folder).")
+            self._refresh()
+            return
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self._n_total = len(self.queue)
+        self._t0 = time.time()
+        self.run_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        self.host.auto_chain = []
+        self._next()
+
+    def stop(self) -> None:
+        self.queue = []
+        if self.worker is not None and self.worker.is_running():
+            self.worker.kill()
+        self.status.setText("Stopped. Finished phases are kept; press Segment phases to continue.")
+        self._finish()
+
+    def _finish(self) -> None:
+        self.run_button.setEnabled(True)
+        self.cancel_button.setEnabled(False)
+        self.host.seg_progress.finish(True, "4D run finished", last=True) if self.host.seg_progress.isVisible() else None
+
+    def _next(self) -> None:
+        if not self.queue:
+            el = int(time.time() - self._t0)
+            self.status.setText(f"Finished in {el // 60}:{el % 60:02d}.")
+            self.progress.setValue(100)
+            self._finish()
+            self._refresh()
+            return
+        i = self.queue.pop(0)
+        pr = self.phases[i]
+        pr.status = "running"
+        self.current_index = i
+        self._phase_t0 = time.time()
+        done_n = self._n_total - len(self.queue) - 1
+        self.progress.setValue(int(100 * done_n / max(self._n_total, 1)))
+        self.status.setText(f"Phase {done_n + 1} of {self._n_total} ({pr.label}): reading images…")
+        self.host.seg_progress.start(f"4D {pr.label}", done_n + 1, self._n_total)
+        self._refresh()
+        info = self.infos[i]
+        pdir = self._phase_dir(pr, i)
+        pdir.mkdir(parents=True, exist_ok=True)
+
+        def job(progress, cancelled):
+            vol = load_series(info, progress=progress, cancelled=cancelled)
+            sitk.WriteImage(vol.image, str(pdir / "ct.nii.gz"), useCompression=True)
+            return vol.image
+
+        self.host._run_task(Task(job), lambda img: self._run_model(i, img), on_fail=lambda m: self._phase_failed(i, m))
+
+    def _run_model(self, i: int, ct_image) -> None:
+        if not self.cancel_button.isEnabled():
+            return
+        pr = self.phases[i]
+        pdir = self._phase_dir(pr, i)
+        self.status.setText(self.status.text().replace("reading images…", "AI segmentation…"))
+        cmd = totalseg.worker_command(
+            "run", "--model", HEARTCHAMBERS_HIGHRES.id, "--input", str(pdir / "ct.nii.gz"),
+            "--output", str(pdir / "model_output.nii.gz"), "--threads", str(self.host.threads_spin.value()),
+            "--device", self.host.device_combo.currentData(),
+        )
+        totalseg.ensure_config()
+        self.worker = WorkerProcess(cmd, totalseg.worker_environment(self.host.threads_spin.value()), self)
+        self.worker.steps.connect(self.host.seg_progress.on_steps)
+        self.worker.event.connect(self._worker_event)
+        self.worker.finished.connect(lambda code: self._model_done(i, ct_image, code))
+        self._ct_image = ct_image
+        self.worker.start()
+
+    def _worker_event(self, ev: dict) -> None:
+        if ev.get("event") == "versions":
+            self.host.seg_progress.model_device = "GPU · " + str(ev.get("gpu")) if ev.get("device") == "gpu" else "CPU"
+        elif ev.get("event") == "stage":
+            self.host.seg_progress.stage(ev.get("text", "")[:60])
+
+    def _model_done(self, i: int, ct_image, code: int) -> None:
+        pr = self.phases[i]
+        pdir = self._phase_dir(pr, i)
+        errors = [e.get("text", "") for e in (self.worker.events if self.worker else []) if e.get("event") == "error"]
+        done = next((e for e in (self.worker.events if self.worker else []) if e.get("event") == "done"), {})
+        (pdir / "worker.log").write_text("\n".join(self.worker.output if self.worker else []), encoding="utf-8")
+        if code != 0 or not (pdir / "model_output.nii.gz").exists():
+            self._phase_failed(i, errors[-1] if errors else f"exit code {code}")
+            return
+        seconds = time.time() - self._phase_t0
+        self.host.seg_progress.stage("valve planes and volumes", 97)
+
+        def job(progress, cancelled):
+            ai, refined, landmarks, _ = fourd.postprocess_phase(pdir / "model_output.nii.gz", ct_image, HEARTCHAMBERS_HIGHRES,
+                                                                {"device": done.get("device")})
+            res = fourd.fill_phase_result(fourd.PhaseResult(label=pr.label, percent=pr.percent), ai, refined, landmarks)
+            sitk.WriteImage(refined.labels, str(pdir / "segmentation_refined_labels.nii.gz"), useCompression=True)
+            return res
+
+        def finished(res: fourd.PhaseResult):
+            res.seconds = round(seconds, 1)
+            res.run_dir = str(pdir)
+            res.message = f"device {done.get('device', '?')}"
+            (pdir / "ct.nii.gz").unlink(missing_ok=True)
+            (pdir / "phase_result.json").write_text(json.dumps(fourd.asdict(res), indent=2), encoding="utf-8")
+            self.phases[i] = res
+            self.host.seg_progress.finish(True, f"LV {res.volumes.get('LV', 0):.0f} mL", last=not self.queue)
+            self._refresh()
+            self._next()
+
+        self.host._run_task(Task(job), finished, on_fail=lambda m: self._phase_failed(i, m))
+
+    def _phase_failed(self, i: int, msg: str) -> None:
+        self.phases[i].status = "failed"
+        self.phases[i].message = msg[:200]
+        log.warning("4D phase %s failed: %s", self.phases[i].label, msg[:200])
+        self.host.seg_progress.finish(False, msg)
+        self._refresh()
+        if self.cancel_button.isEnabled():
+            self._next()
+
+    # ------------------------------------------------------------------ results
+    def _ed_es_chosen(self, key: str) -> None:
+        ed, es = self.ed_es[key]
+        self._manual[key] = (ed.currentData(), es.currentData())
+        self._refresh()
+
+    def _refresh(self) -> None:
+        self.functions = {k: fourd.ventricular_function(self.phases, k, *self._manual[k]) for k in fourd.VENTRICLES}
+        # ED / ES combos
+        for k, (ed, es) in self.ed_es.items():
+            f = self.functions[k]
+            for combo, chosen, auto in ((ed, f.ed_index, f.ed_auto), (es, f.es_index, f.es_auto)):
+                combo.blockSignals(True)
+                combo.clear()
+                for i, p in enumerate(self.phases):
+                    if p.status == "done" and p.volumes.get(k):
+                        combo.addItem(f"{p.label.replace(' R-R', '')}{' (auto)' if i == auto else ''}", i)
+                if chosen is not None:
+                    combo.setCurrentIndex(max(0, combo.findData(chosen)))
+                combo.blockSignals(False)
+        ok, why = fourd.coverage_check(self.phases)
+        lines = []
+        for k, f in self.functions.items():
+            if ok and f.ef is not None:
+                adj = " <span style='color:#e0a040'>(adjusted)</span>" if f.adjusted else ""
+                lines.append(
+                    f"<b>{k}</b>: EDV {f.edv:.0f} mL · ESV {f.esv:.0f} mL · SV {f.sv:.0f} mL · <b>EF {f.ef:.0f}%</b>{adj}"
+                )
+        if not ok:
+            lines.append(f"<span style='color:#9aa3ad'>Function not reported: {why}</span>")
+        lines.append("<small style='color:#9aa3ad'>Research use only. Refined volumes (auto-proposed valve planes).</small>")
+        self.function_label.setText("<br>".join(lines))
+        # table
+        self.table.setRowCount(len(self.phases))
+        marks = {}
+        for k, f in self.functions.items():
+            for tag, idx in (("ED", f.ed_index), ("ES", f.es_index)):
+                if idx is not None:
+                    marks.setdefault(idx, []).append(f"{k} {tag}")
+        for r, p in enumerate(self.phases):
+            status = p.status + (f" · {', '.join(marks[r])}" if r in marks else "")
+            vals = [p.label, status] + [("" if p.volumes.get(k) is None else f"{p.volumes[k]:.1f}") for k in fourd.VOLUME_KEYS]
+            for c, v in enumerate(vals):
+                item = QTableWidgetItem(v)
+                if p.status == "failed":
+                    item.setToolTip(p.message)
+                    item.setForeground(QColor(220, 90, 90))
+                elif p.status in ("pending", "skipped"):
+                    item.setForeground(QColor(130, 130, 130))
+                self.table.setItem(r, c, item)
+        self.curve.set_data(self.phases, self.functions, self.current_index)
+
+    def view_phase(self, i: int) -> None:
+        if i is None or i < 0 or i >= len(self.phases):
+            return
+        pr = self.phases[i]
+        if pr.status != "done":
+            return
+        self.current_index = i
+        self.curve.set_data(self.phases, self.functions, i)
+        self.host.load_phase_result(self.infos[i], Path(pr.run_dir))
+
+    def export(self) -> None:
+        if not any(p.status == "done" for p in self.phases):
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Export 4D results to folder")
+        if not folder:
+            return
+        meta = {"series": self.series_combo.currentText(), "model": HEARTCHAMBERS_HIGHRES.id}
+        written = fourd.save_fourd(Path(folder), self.phases, self.functions, meta)
+        self.status.setText(f"Exported {len(written)} files to {folder}.")

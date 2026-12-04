@@ -118,6 +118,31 @@ QC flags: empty segmentation, missing structure, geometry mismatch (resampled), 
 range, fragmented mask (>5 % outside the largest component), structure touching the scan edge (possible incomplete
 coverage).
 
+## 8a. Multiphase (4D) function
+
+Tab *E · 4D function* (right side). After a study is scanned it lists every multiphase series (at least three
+phases).
+
+1. Choose the series and the phases: *Every 10 %* (default, faster), *All phases*, or *Add neighbours of ED / ES*
+   to refine the extremes after a first pass.
+2. **Segment phases**. Each phase is read, segmented with the chamber model, limited by its auto-proposed valve
+   planes, and its volumes stored in the run folder; an interrupted run resumes where it stopped. Progress (phase
+   n of m, model stage, device) is shown in the panel and in the status bar.
+3. The curve shows LV, RV, LA and RA volume against % R-R. End-diastole and end-systole are proposed **separately
+   for each ventricle** (largest / smallest volume) and can be changed in the ED / ES selectors; changed choices
+   are marked *adjusted* and exported as such.
+4. EDV, ESV, SV = EDV − ESV and EF = SV / EDV are shown per ventricle only when at least 5 phases spanning at
+   least 60 % of R-R are analysed. Click a point on the curve, or double-click a row, to review that phase's masks
+   in the MPR views.
+5. **Export 4D results…** writes phase_volumes.csv, ventricular_function.csv, function_4d.xlsx and
+   fourd_results.json.
+
+Headless: `CardiacCTAWorkbench-cli.exe --analyze <study> --out <folder> --series-number N --all-phases
+[--phases "0,10,20"] [--device auto|gpu|cpu]`.
+
+**Device.** *Auto* uses an NVIDIA GPU when the installation has CUDA support and falls back to the CPU if the GPU
+runs out of memory. On CPU expect about 2 minutes per phase; on a GPU well under a minute.
+
 ## 9. Export
 
 **Export results…** creates `<pseudonym>_<date>_<time>/` containing:
