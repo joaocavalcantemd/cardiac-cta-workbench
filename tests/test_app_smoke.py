@@ -31,7 +31,7 @@ def test_auto_segmentation_chain_after_load(qapp, monkeypatch, tmp_path):
         self._run_next_auto()
 
     monkeypatch.setattr(MainWindow, "run_segmentation", fake_run)
-    monkeypatch.setattr(MainWindow, "propose_landmarks", lambda self: proposed.append(True))
+    monkeypatch.setattr(MainWindow, "propose_landmarks", lambda self, then_refine=False: proposed.append(then_refine))
     win = MainWindow()
     win.auto_run_check.setChecked(True)
     folder = write_demo_study(tmp_path / "demo")
