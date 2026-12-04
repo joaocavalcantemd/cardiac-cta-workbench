@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
 
 ROOT = Path(SPECPATH).parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -26,12 +26,19 @@ for dist in ("TotalSegmentator", "nnunetv2", "torch", "numpy", "SimpleITK", "pyd
     except Exception as exc:  # noqa: BLE001
         print(f"WARNING: no metadata for {dist}: {exc}")
 datas += [(str(ROOT / "packaging" / "resources" / "app.ico"), "cardiac_cta/resources")]
+# torchvision registers its C++ operators (e.g. torchvision::nms) from torchvision/_C at import time; timm imports
+# torchvision, and dynamic_network_architectures imports timm. Keep torchvision's extension and sources together.
+binaries = collect_dynamic_libs("torchvision")
+datas += collect_data_files("torchvision", include_py_files=False)
+hiddenimports += ["torchvision._C", "torchvision.extension", "timm"]
 hiddenimports += collect_submodules("cardiac_cta")
 
 collection_mode = {
     "totalsegmentator": "pyz+py",
     "nnunetv2": "pyz+py",
     "dynamic_network_architectures": "pyz+py",
+    "torchvision": "pyz+py",
+    "timm": "pyz+py",
 }
 excludes = ["tkinter", "matplotlib.tests", "PySide6.QtWebEngineCore", "PySide6.Qt3DCore", "PySide6.QtQuick", "PySide6.QtQml",
             "IPython", "jupyter", "notebook", "torch.utils.tensorboard", "tensorboard", "triton"]
@@ -42,6 +49,7 @@ def analysis(script):
         [str(ROOT / "packaging" / script)],
         pathex=[str(ROOT / "src")],
         datas=datas,
+        binaries=binaries,
         hiddenimports=hiddenimports,
         excludes=excludes,
         module_collection_mode=collection_mode,

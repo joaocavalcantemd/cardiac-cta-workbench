@@ -37,6 +37,36 @@ def _prepare() -> None:
     totalseg.ensure_config()
 
 
+def _frozen_dll_paths() -> None:
+    """Make torch / torchvision native libraries discoverable in the frozen Windows build."""
+    base = getattr(sys, "_MEIPASS", None)
+    if base and hasattr(os, "add_dll_directory"):
+        for sub in ("torch/lib", "torchvision", ""):
+            path = os.path.join(base, sub)
+            if os.path.isdir(path):
+                try:
+                    os.add_dll_directory(path)
+                except OSError:
+                    pass
+
+
+def _check_inference_imports() -> dict:
+    """Import the full inference chain (nnU-Net predictor, network architectures, timm/torchvision ops)."""
+    import torch
+    import torchvision  # noqa: F401
+    from dynamic_network_architectures.architectures.unet import PlainConvUNet  # noqa: F401
+    from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor  # noqa: F401
+
+    from totalsegmentator import nnunet  # noqa: F401
+
+    ok_nms = True
+    try:
+        torch.ops.torchvision.nms  # noqa: B018
+    except Exception:  # noqa: BLE001
+        ok_nms = False
+    return {"torchvision": torchvision.__version__, "torchvision_ops": ok_nms}
+
+
 def _versions() -> dict:
     import torch
 
@@ -61,7 +91,9 @@ def _versions() -> dict:
 
 
 def cmd_versions(_args) -> int:
-    emit("versions", **_versions())
+    info = _versions()
+    info.update(_check_inference_imports())
+    emit("versions", **info)
     return EXIT_OK
 
 
@@ -195,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
     except SystemExit:
         return EXIT_ARGS
+    _frozen_dll_paths()
     handler = {
         "versions": cmd_versions,
         "set-license": cmd_set_license,

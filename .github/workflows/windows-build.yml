@@ -82,6 +82,13 @@ jobs:
           Stop-Process -Id $p.Id
           Start-Process -Wait -FilePath "$target\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES"
 
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: CardiacCTAWorkbench-Setup
+          path: dist/installer/CardiacCTAWorkbench-Setup.exe
+          compression-level: 0
+
       - name: Real-data import and actual AI inference (frozen worker, CPU)
         if: github.event_name != 'workflow_dispatch' || inputs.run_ai_test
         env:
@@ -102,11 +109,6 @@ jobs:
           name: test-reports
           path: reports
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: CardiacCTAWorkbench-Setup
-          path: dist/installer/CardiacCTAWorkbench-Setup.exe
-          compression-level: 0
 
   release:
     needs: build

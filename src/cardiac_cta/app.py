@@ -93,11 +93,11 @@ def smoke_test(screenshot: str | None = None, check_worker: bool = False) -> int
         proc = subprocess.run(
             worker_command("versions"), capture_output=True, text=True, timeout=600, env=worker_environment()
         )
-        ok = proc.returncode == 0 and "@@EVENT" in proc.stdout and "torch" in proc.stdout
+        ok = proc.returncode == 0 and '"torchvision_ops": true' in proc.stdout
         print(proc.stdout[-2000:])
         if not ok:
             print(proc.stderr[-4000:])
-        results.append(("worker process starts and imports torch/TotalSegmentator", ok))
+        results.append(("worker imports torch, torchvision ops, nnU-Net and TotalSegmentator", ok))
     win.close()
     failed = [n for n, ok in results if not ok]
     for name, ok in results:
