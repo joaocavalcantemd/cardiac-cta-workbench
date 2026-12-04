@@ -35,28 +35,56 @@ log = get_logger(__name__)
 MIN_SECONDS = 6.0  # short cycles are repeated so the video lasts at least this long
 
 
+def _physical(w: QWidget) -> tuple[float, int, int]:
+    dpr = w.devicePixelRatioF() or 1.0
+    return dpr, round(w.width() * dpr), round(w.height() * dpr)
+
+
 def grab_widget(w: QWidget) -> QImage:
-    """Screen image of a view; the 3D view is read from its render window (grab() cannot see OpenGL)."""
+    """Screen image of a view in physical pixels (full resolution with Windows display scaling).
+
+    The 3D view is read from its render window, because grab() cannot see OpenGL."""
     snap = getattr(w, "snapshot", None)
-    if callable(snap):
-        img = snap()
-        if img is not None:
-            return img
-    return w.grab().toImage()
+    img = snap() if callable(snap) else None
+    if img is None:
+        img = w.grab().toImage()
+    img.setDevicePixelRatio(1.0)  # otherwise QPainter draws it 1/dpr too small
+    _dpr, pw, ph = _physical(w)
+    if (img.width(), img.height()) != (pw, ph):
+        img = img.scaled(pw, ph, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    return img
 
 
 def grab_quadrants(host: QWidget, widgets: list[QWidget]) -> QImage:
-    out = QImage(host.size(), QImage.Format_RGB32)
+    dpr, pw, ph = _physical(host)
+    out = QImage(pw, ph, QImage.Format_RGB32)
     out.fill(QColor(0, 0, 0))
     p = QPainter(out)
     for w in widgets:
         if not w.isVisible():
             continue
         img = grab_widget(w)
-        top_left = w.mapTo(host, QPoint(0, 0))
-        p.drawImage(top_left, img.scaled(w.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+        tl = w.mapTo(host, QPoint(0, 0))
+        p.drawImage(QPoint(round(tl.x() * dpr), round(tl.y() * dpr)), img)
     p.end()
     return out
+
+
+def is_blank(img: QImage) -> bool:
+    """True when a captured frame has no image content (all one dark colour)."""
+    small = img.scaled(64, 64).convertToFormat(QImage.Format_Grayscale8)
+    arr = np.frombuffer(small.constBits(), np.uint8, count=small.bytesPerLine() * 64).reshape(64, -1)[:, :64]
+    return int(arr.max()) - int(arr.min()) < 8
+
+
+def settle(ms: int = 400) -> None:
+    """Let deferred repaints and the 3D rendering finish (e.g. right after the cine replaced the volume)."""
+    import time as _t
+
+    end = _t.monotonic() + ms / 1000
+    while _t.monotonic() < end:
+        QApplication.processEvents()
+        _t.sleep(0.02)
 
 
 def qimage_rgb(img: QImage, size: tuple[int, int]) -> bytes:
@@ -95,8 +123,16 @@ def export_cine_video(panel, path: Path, grab, fps: float, parent: QWidget | Non
     panel.stop_cine()
     start = panel._cine_pos
     panel.show_cine_frame(0)
-    QApplication.processEvents()
-    first = grab()
+    first = None
+    for wait in (300, 800, 1500):  # the first frame after a page switch / new cine can still be unpainted
+        settle(wait)
+        first = grab()
+        if not is_blank(first):
+            break
+    else:
+        panel.show_cine_frame(start)
+        raise RuntimeError("The views could not be captured (the image came out blank). Make sure the Viewer page "
+                           "is shown with the views visible, then try again.")
     size = (first.width() // 2 * 2, first.height() // 2 * 2)
     prog = QProgressDialog("Writing video…", "Cancel", 0, total, parent)
     prog.setWindowModality(Qt.WindowModal)

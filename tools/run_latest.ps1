@@ -10,17 +10,21 @@ $py = Join-Path $Repo "$venv\Scripts\python.exe"
 $pyw = Join-Path $Repo "$venv\Scripts\pythonw.exe"
 if (-not (Test-Path $py)) { $py = "python"; $pyw = "pythonw" }
 
-$before = (git rev-parse HEAD).Trim()
 git fetch --quiet origin main
 git merge --ff-only --quiet origin/main
 $after = (git rev-parse HEAD).Trim()
-if ($before -ne $after) {
-    $changed = git diff --name-only $before $after
-    if ($changed -match "requirements.txt|pyproject.toml") {
-        Write-Host "Dependencies changed: updating the environment..."
-        & $py -m pip install --quiet -r requirements.txt
-        & $py -m pip install --quiet -e . --no-deps
-    }
+# Reinstall when requirements.txt / pyproject.toml differ from what this environment was last set up with
+# (a hash stamp in the venv), whoever pulled the code. torch is left alone so the CUDA build is never replaced.
+$hash = (Get-FileHash requirements.txt -Algorithm SHA256).Hash + (Get-FileHash pyproject.toml -Algorithm SHA256).Hash
+$stamp = Join-Path $Repo "$venv\.deps_stamp"
+$old = if (Test-Path $stamp) { (Get-Content $stamp -Raw).Trim() } else { "" }
+if ($old -ne $hash) {
+    Write-Host "Dependencies changed: updating the environment..."
+    $req = Join-Path $env:TEMP "cctawb_requirements_no_torch.txt"
+    Get-Content requirements.txt | Where-Object { $_ -notmatch "^\s*torch" } | Set-Content $req
+    & $py -m pip install --quiet -r $req
+    & $py -m pip install --quiet -e . --no-deps
+    if ($LASTEXITCODE -eq 0) { Set-Content -Path $stamp -Value $hash }
 }
 $short = $after.Substring(0, 7)
 Write-Host "Starting Cardiac CTA Workbench from source at $short ($venv)"

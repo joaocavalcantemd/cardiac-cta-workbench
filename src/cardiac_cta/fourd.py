@@ -243,6 +243,12 @@ def summary_rows(phases: list[PhaseResult], functions: dict[str, VentricleFuncti
                 "LV_mass_range_g": (f"{min(masses):.1f}-{max(masses):.1f}" if masses else None) if k == "LV" else None,
             }
         )
+    reg = regurgitation(functions) if coverage_check(phases)[0] else None
+    for row in fn_rows:
+        is_larger = reg is not None and row["ventricle"] == reg["larger"]
+        row["regurgitant_volume_ml"] = reg["volume_ml"] if is_larger else None
+        row["regurgitant_fraction_percent"] = reg["fraction_percent"] if is_larger else None
+        row["regurgitation_formula"] = reg["formula"] if is_larger else None
     return phase_rows, fn_rows
 
 

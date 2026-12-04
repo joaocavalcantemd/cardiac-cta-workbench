@@ -284,9 +284,16 @@ class FourDPanel(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         hh = self.table.horizontalHeader()
         # Numbers always fit (3-4 digits); the ED/ES marks column takes what is left and elides (full text in tooltip).
-        hh.setSectionResizeMode(QHeaderView.ResizeToContents)
+        # Numbers get a fixed width that always holds 4 digits (also with Windows display scaling); the ED/ES
+        # marks column takes what is left and elides (full text in its tooltip).
+        hh.setSectionResizeMode(QHeaderView.Fixed)
         hh.setSectionResizeMode(1, QHeaderView.Stretch)
-        hh.setMinimumSectionSize(24)
+        hh.setMinimumSectionSize(20)
+        fm = self.table.fontMetrics()
+        num_w = max(fm.horizontalAdvance("0000"), hh.fontMetrics().horizontalAdvance("Mass")) + 10
+        self.table.setColumnWidth(0, fm.horizontalAdvance("100%") + 12)
+        for c in range(2, 8):
+            self.table.setColumnWidth(c, num_w)
         self.table.setTextElideMode(Qt.ElideRight)
         self.table.cellDoubleClicked.connect(lambda r, _c: self.view_phase(r))
         self.table.setMinimumHeight(170)

@@ -263,6 +263,8 @@ def test_fourd_panel_runs_all_phases_with_stub_worker(qapp, tmp_path, monkeypatc
 
     from cardiac_cta.ui.video_export import export_cine_video, grab_quadrants, grab_widget
 
+    win.resize(1200, 800)
+    win.show()
     widgets = [*win.views.values(), win.view3d]
     mp4 = tmp_path / "all.mp4"
     n = export_cine_video(panel, mp4, lambda: grab_quadrants(win.view_grid_host, widgets), 8.0, win, cycles=2)
@@ -270,6 +272,9 @@ def test_fourd_panel_runs_all_phases_with_stub_worker(qapp, tmp_path, monkeypatc
     avi = tmp_path / "axial.avi"
     assert export_cine_video(panel, avi, lambda: grab_widget(win.views["axial"]), 8.0, win) >= 6
     assert avi.stat().st_size > 1000
+    from cardiac_cta.ui.video_export import is_blank
+
+    assert not is_blank(grab_quadrants(win.view_grid_host, widgets))
     # Study panel: a phase of the multiphase series offers "Open as 4D"
     win._scan_done(series)
     assert not win.fourd_dock.isHidden()

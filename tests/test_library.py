@@ -98,6 +98,7 @@ def test_fourd_export_has_lv_mass(tmp_path):
     written = fourd.save_fourd(tmp_path, phases, fns, {})
     rows = (tmp_path / "ventricular_function.csv").read_text().splitlines()
     assert "LV_mass_at_ED_g" in rows[0] and "147.0" in rows[1] and "LV_mass_mean_g" in rows[0]
+    assert "regurgitant_volume_ml" in rows[0] and "regurgitant_fraction_percent" in rows[0]
     assert json.loads(written["fourd_results.json"].read_text())["lv_mass_g"]["at_ed"] == 147.0
     s = fourd.function_summary(phases, fns)
     assert s["LV"]["EF"] == pytest.approx(100 * 80 / 150, abs=0.1) and s["LV_mass_g"]["mean"] == 149.0
