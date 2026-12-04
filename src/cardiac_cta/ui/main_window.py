@@ -91,6 +91,101 @@ def _swatch(color: tuple[int, int, int]) -> QIcon:
     return QIcon(pix)
 
 
+class SegmentationProgress(QWidget):
+    """Status-bar progress for AI segmentation: overall percentage, model n of m, stage and elapsed time.
+
+    The worker prints tqdm bars: the first is the coarse model that finds the heart (crop), the next ones the
+    full-resolution model. Each bar fills a share of the overall range; a new bar starts when the step counter
+    resets. Elapsed time is measured here; the remaining time is an estimate from the current bar's rate.
+    """
+
+    PREP_END = 5
+    PRED_END = 94
+
+    def __init__(self) -> None:
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.label = QLabel("")
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setMinimumWidth(260)
+        self.bar.setTextVisible(True)
+        self.bar.setFormat("%p%")
+        lay.addWidget(self.label)
+        lay.addWidget(self.bar, 1)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.t0 = 0.0
+        self.model = ""
+        self.n = self.m = 1
+        self.bar_idx = 0
+        self.last_done = -1
+        self.bar_start = 0.0
+        self.bar_lo, self.bar_hi = self.PREP_END, self.PRED_END
+        self.stage_text = ""
+        self.remaining_s: float | None = None
+        self.setVisible(False)
+
+    def start(self, model: str, n: int, m: int) -> None:
+        self.model, self.n, self.m = model, n, m
+        self.t0 = time.time()
+        self.bar_idx = 0
+        self.last_done = -1
+        self.remaining_s = None
+        self.bar_lo, self.bar_hi = self.PREP_END, self.PREP_END
+        self.stage("preparing", 1)
+        self.setVisible(True)
+        self.timer.start(1000)
+
+    def stage(self, text: str, value: int | None = None) -> None:
+        self.stage_text = text
+        if value is not None:
+            self.bar.setValue(max(self.bar.value(), value))
+        self._tick()
+
+    def on_steps(self, done: int, total: int) -> None:
+        if done < self.last_done or self.last_done < 0:
+            # A new progress bar: first = heart localisation (crop), later = full-resolution prediction.
+            self.bar_idx += 1
+            self.bar_lo = max(self.bar.value(), self.PREP_END)
+            self.bar_hi = 25 if self.bar_idx == 1 else self.bar_lo + (self.PRED_END - self.bar_lo) * (0.85 if self.bar_idx == 2 else 0.5)
+            self.bar_start = time.time()
+            self.stage_text = "locating the heart" if self.bar_idx == 1 else "segmenting (full resolution)"
+        self.last_done = done
+        frac = done / max(total, 1)
+        self.bar.setValue(int(self.bar_lo + (self.bar_hi - self.bar_lo) * frac))
+        rate = (time.time() - self.bar_start) / max(done, 1)
+        self.remaining_s = rate * (total - done) if done else None
+        if done >= total:
+            self.stage_text = "post-processing" if self.bar_idx >= 2 else "preparing full-resolution model"
+            self.remaining_s = None
+            if self.bar_idx >= 2:
+                self.bar.setValue(max(self.bar.value(), 90))
+        self._tick()
+
+    def note(self, text: str) -> None:
+        self.label.setText(text)
+
+    def finish(self, ok: bool, text: str = "", last: bool = True) -> None:
+        el = int(time.time() - self.t0)
+        if ok:
+            self.bar.setValue(100)
+            self.label.setText(f"Segmentation {self.n}/{self.m} done in {el // 60}:{el % 60:02d} · {self.model} · {text}")
+        else:
+            self.label.setText(f"Segmentation failed after {el // 60}:{el % 60:02d}: {text[:80]}")
+        if last or not ok:
+            self.timer.stop()
+
+    def _tick(self) -> None:
+        el = int(time.time() - self.t0)
+        eta = ""
+        if self.remaining_s is not None and self.remaining_s > 0:
+            r = int(self.remaining_s)
+            eta = f" · this step ~{r // 60}:{r % 60:02d} left"
+        self.label.setText(f"AI segmentation {self.n}/{self.m} · {self.model} · {self.stage_text} · {el // 60}:{el % 60:02d} elapsed{eta}")
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -121,6 +216,8 @@ class MainWindow(QMainWindow):
         self.status_progress.setVisible(False)
         self.statusBar().addWidget(self.status_label, 1)
         self.statusBar().addPermanentWidget(self.status_progress)
+        self.seg_progress = SegmentationProgress()
+        self.statusBar().addPermanentWidget(self.seg_progress, 2)
         self.statusBar().addPermanentWidget(self.cursor_label)
         disclaimer = QLabel("<span style='color:#d98c00'>Research use only</span>")
         disclaimer.setToolTip(RESEARCH_DISCLAIMER)
@@ -730,6 +827,7 @@ class MainWindow(QMainWindow):
             self.right_tabs.setCurrentIndex(0)
             return
         self.auto_chain = chain
+        self._auto_total = len(chain)
         self._status("Running AI segmentation automatically (CPU, several minutes)…", busy=False)
         self._run_next_auto()
 
@@ -804,6 +902,8 @@ class MainWindow(QMainWindow):
         self.worker.event.connect(self._worker_event)
         self.worker.line.connect(self._worker_line)
         self.worker.percent.connect(self.run_progress.setValue)
+        if kind == "run":
+            self.worker.steps.connect(self.seg_progress.on_steps)
         self.worker.finished.connect(self._worker_finished)
         self.run_started = time.time()
         self.elapsed_timer.start(1000)
@@ -826,6 +926,8 @@ class MainWindow(QMainWindow):
         kind = ev.get("event")
         if kind == "stage":
             self.stage_label.setText(ev.get("text", ""))
+            if self.worker_kind == "run":
+                self.seg_progress.stage("starting model", 4)
             self.run_log.appendPlainText("» " + ev.get("text", ""))
             if self.worker_kind == "run":
                 self.run_progress.setRange(0, 0)
@@ -846,6 +948,7 @@ class MainWindow(QMainWindow):
 
     def cancel_worker(self) -> None:
         if self.worker is not None and self.worker.is_running():
+            self.auto_chain = []
             self.worker.kill()
             self.run_log.appendPlainText("Cancelled by user.")
 
@@ -860,6 +963,7 @@ class MainWindow(QMainWindow):
         if code == 0:
             self.run_progress.setValue(100)
             if kind == "run":
+                self.seg_progress.stage("loading masks", 96)
                 self._set_model_state(totalseg.ModelState.COMPLETED, f"in {elapsed / 60:.1f} min")
                 self.stage_label.setText("Inference completed. Loading masks…")
                 self._load_inference_output(elapsed)
@@ -869,6 +973,7 @@ class MainWindow(QMainWindow):
             msg = errors[-1] if errors else f"exit code {code}"
             self.auto_chain = []
             if kind == "run":
+                self.seg_progress.finish(False, msg)
                 self._set_model_state(totalseg.ModelState.FAILED, "")
                 self.stage_label.setText("Inference failed: " + msg)
             else:
@@ -884,8 +989,12 @@ class MainWindow(QMainWindow):
         if not isinstance(spec, ModelSpec):  # button clicks pass a bool
             spec = self.current_model()
             self.auto_chain = []
+            self._auto_total = 0
         self.run_spec = spec
         self.stage_label.setText(f"{spec.name}: preparing…")
+        total_models = getattr(self, "_auto_total", 0) or 1
+        this_model = total_models - len(self.auto_chain) if getattr(self, "_auto_total", 0) else 1
+        self.seg_progress.start(spec.name, this_model, total_models)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.run_dir = runs_dir() / f"{self.session.ct.pseudonym}_{spec.task}_{stamp}"
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -948,9 +1057,11 @@ class MainWindow(QMainWindow):
             self.stage_label.setText("Segmentation loaded. " + " ".join(result.geometry_notes))
             self.run_button.setEnabled(True)
             self.view3d.render_surfaces()
+            self.seg_progress.finish(True, f"{len(result.present_keys())} structures", last=not self.auto_chain)
             self._run_next_auto()
 
         def fail(msg):
+            self.seg_progress.finish(False, msg)
             self.auto_chain = []
             self._set_model_state(totalseg.ModelState.FAILED, "")
             self.stage_label.setText("Could not load the model output: " + msg)
@@ -1082,6 +1193,7 @@ class MainWindow(QMainWindow):
             if missing:
                 msg += " Not found (place manually): " + ", ".join(missing) + "."
             self._status(msg, busy=False)
+            self.seg_progress.note(msg)
 
         self._run_task(Task(job), done)
 

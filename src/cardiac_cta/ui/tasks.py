@@ -47,6 +47,7 @@ def start_task(task: Task) -> Task:
 
 
 PERCENT_RE = re.compile(r"(\d{1,3})%\|")
+STEPS_RE = re.compile(r"\|\s*(\d+)/(\d+)\s*\[")
 
 
 class WorkerProcess(QObject):
@@ -55,6 +56,7 @@ class WorkerProcess(QObject):
     event = Signal(dict)
     line = Signal(str)
     percent = Signal(int)
+    steps = Signal(int, int)  # tqdm position: done, total (a new bar starts at 0)
     finished = Signal(int)
 
     def __init__(self, command: list[str], env: dict[str, str], parent: QObject | None = None) -> None:
@@ -117,6 +119,9 @@ class WorkerProcess(QObject):
         m = PERCENT_RE.search(text)
         if m:
             self.percent.emit(int(m.group(1)))
+            st = STEPS_RE.search(text)
+            if st:
+                self.steps.emit(int(st.group(1)), int(st.group(2)))
             return  # tqdm redraws are noisy; keep them out of the log
         self.output.append(text)
         self.line.emit(text)

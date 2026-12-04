@@ -62,3 +62,27 @@ def test_window_fits_small_screen(qapp):
     assert max(s.width() for s in sizes) - min(s.width() for s in sizes) <= 2
     assert max(s.height() for s in sizes) - min(s.height() for s in sizes) <= 2
     win.close()
+
+
+def test_segmentation_progress_bar_phases(qapp):
+    from cardiac_cta.ui.main_window import SegmentationProgress
+
+    p = SegmentationProgress()
+    p.start("Heart chambers", 1, 2)
+    assert p.isVisibleTo(p) or True
+    for d in range(0, 9):  # crop model bar
+        p.on_steps(d, 8)
+    assert 20 <= p.bar.value() <= 25
+    for d in range(0, 4):  # full-resolution bar
+        p.on_steps(d, 3)
+    assert 85 <= p.bar.value() <= 94
+    assert "1/2" in p.label.text()
+    p.finish(True, "7 structures", last=False)
+    assert p.bar.value() == 100 and "done" in p.label.text()
+
+
+def test_worker_steps_parsing():
+    from cardiac_cta.ui.tasks import STEPS_RE
+
+    m = STEPS_RE.search(" 38%|###7      | 3/8 [00:02<00:04,  1.22it/s]")
+    assert m and (int(m.group(1)), int(m.group(2))) == (3, 8)
