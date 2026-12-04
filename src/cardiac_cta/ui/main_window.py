@@ -389,7 +389,7 @@ class MainWindow(QMainWindow):
         self.study_dock = dock
 
     def _build_right_dock(self) -> None:
-        dock = QDockWidget("C · Segmentation and landmarks", self)
+        dock = QDockWidget("C · Segmentation", self)
         dock.setObjectName("seg_dock")
         tabs = QTabWidget()
         for page, title in ((self._build_segmentation_tab(), "Segmentation"), (self._build_landmark_tab(), "Landmarks / refinement")):
@@ -589,7 +589,7 @@ class MainWindow(QMainWindow):
         return w
 
     def _build_results_dock(self) -> None:
-        dock = QDockWidget("D · Results and QC", self)
+        dock = QDockWidget("D · Results", self)
         dock.setObjectName("results_dock")
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -622,7 +622,7 @@ class MainWindow(QMainWindow):
     def _build_fourd_dock(self) -> None:
         from cardiac_cta.ui.fourd_panel import FourDPanel
 
-        dock = QDockWidget("E · 4D function", self)
+        dock = QDockWidget("E · 4D", self)
         dock.setObjectName("fourd_dock")
         self.fourd = FourDPanel(self)
         scroll = QScrollArea()

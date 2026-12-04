@@ -110,7 +110,7 @@ Landmarks tab:
 
 ## 8. Quantification and QC
 
-*D · Results and QC* tab (right side, next to the segmentation panel): volumes (mL) of LV, RV, LA, RA cavities and LV myocardium for raw and refined masks, and estimated
+*D · Results* tab (right side, next to the segmentation panel): volumes (mL) of LV, RV, LA, RA cavities and LV myocardium for raw and refined masks, and estimated
 LV mass = LV myocardial volume × 1.05 g/mL. Volumes are voxel count × voxel volume on the original CT grid.
 These are single-phase segmentation volumes; EF, EDV, ESV and stroke volume are deliberately not reported.
 
@@ -120,7 +120,7 @@ coverage).
 
 ## 8a. Multiphase (4D) function
 
-Tab *E · 4D function* (right side). After a study is scanned it lists every multiphase series (at least three
+Tab *E · 4D* (right side). After a study is scanned it lists every multiphase series (at least three
 phases).
 
 1. Choose the series and the phases: *Every 10 %* (default, faster), *All phases*, or *Add neighbours of ED / ES*
