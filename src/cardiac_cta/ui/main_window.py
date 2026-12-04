@@ -1,0 +1,1126 @@
+"""Main window: study/series panel, three synchronised MPR views, segmentation, landmarks and results."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import time
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import SimpleITK as sitk
+from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QIcon, QKeySequence, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDockWidget,
+    QFileDialog,
+    QFormLayout,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QSlider,
+    QSpinBox,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from cardiac_cta.dicom.loader import CTVolume, load_series
+from cardiac_cta.dicom.scanner import STATUS_LOCALIZER, STATUS_SUPPORTED, SeriesInfo, default_series, scan_path
+from cardiac_cta.labels import BY_KEY, STRUCTURES
+from cardiac_cta.landmarks.model import (
+    KINDS,
+    KINDS_BY_ID,
+    STATUS_MANUAL,
+    STATUS_VALIDATED,
+    Landmark,
+    load_landmarks,
+    save_landmarks,
+)
+from cardiac_cta.logging_config import get_logger
+from cardiac_cta.paths import log_dir, runs_dir
+from cardiac_cta.quant.export import MASS_NOTE, VOLUME_NOTE, export_results
+from cardiac_cta.quant.volumes import compute_measurements, lv_mass_g, quality_flags
+from cardiac_cta.segmentation import totalseg
+from cardiac_cta.segmentation.models import MODELS, MODELS_BY_ID, ModelSpec
+from cardiac_cta.segmentation.result import load_model_output, write_run_manifest
+from cardiac_cta.session import OVERLAY_AI, OVERLAY_AI_AUX, OVERLAY_AUX, OVERLAY_REFINED, Session
+from cardiac_cta.ui.dialogs import HELP_HTML, LicenseDialog, TextDialog, about_html
+from cardiac_cta.ui.slice_view import SliceView
+from cardiac_cta.ui.tasks import Task, WorkerProcess, start_task
+from cardiac_cta.ui.viewer_state import WL_PRESETS, ViewerState
+from cardiac_cta.version import APPLICATION_NAME, RESEARCH_DISCLAIMER, __version__
+
+log = get_logger("ui.main")
+
+STATE_COLORS = {
+    totalseg.ModelState.UNAVAILABLE: "#d98c00",
+    totalseg.ModelState.LICENSE_UNAVAILABLE: "#d98c00",
+    totalseg.ModelState.DOWNLOADING: "#3a8fd9",
+    totalseg.ModelState.READY: "#2e9d55",
+    totalseg.ModelState.RUNNING: "#3a8fd9",
+    totalseg.ModelState.COMPLETED: "#2e9d55",
+    totalseg.ModelState.FAILED: "#d23c3c",
+    totalseg.ModelState.LOADED: "#2e9d55",
+}
+
+
+def _swatch(color: tuple[int, int, int]) -> QIcon:
+    pix = QPixmap(14, 14)
+    pix.fill(QColor(*color))
+    return QIcon(pix)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle(f"{APPLICATION_NAME} {__version__}  —  research use only")
+        self.resize(1680, 1000)
+        self.settings = QSettings("CardiacCTAWorkbench", "Workbench")
+        self.session = Session()
+        self.state = ViewerState()
+        self.series: list[SeriesInfo] = []
+        self._tasks: set[Task] = set()
+        self.worker: WorkerProcess | None = None
+        self.worker_kind = ""
+        self.run_started = 0.0
+        self.run_dir: Path | None = None
+        self.model_state: totalseg.ModelState | None = None
+        self.versions: dict = {}
+
+        self.views = {p: SliceView(p, self.state) for p in ("axial", "coronal", "sagittal")}
+        for v in self.views.values():
+            v.landmarkEdited.connect(self._landmarks_edited)
+        self._build_central()
+        self._build_study_dock()
+        self._build_right_dock()
+        self._build_results_dock()
+        self._build_menus()
+        self.status_label = QLabel("Ready. Import a DICOM folder or ZIP to begin.")
+        self.status_progress = QProgressBar()
+        self.status_progress.setMaximumWidth(240)
+        self.status_progress.setVisible(False)
+        self.statusBar().addWidget(self.status_label, 1)
+        self.statusBar().addPermanentWidget(self.status_progress)
+        self.statusBar().addPermanentWidget(QLabel(f"<span style='color:#d98c00'>{RESEARCH_DISCLAIMER}</span>"))
+        self.state.cursorChanged.connect(self._cursor_changed)
+        self.elapsed_timer = QTimer(self)
+        self.elapsed_timer.timeout.connect(self._tick)
+        self._refresh_model_status()
+        geometry = self.settings.value("geometry")
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+
+    # ------------------------------------------------------------------ layout
+    def _build_central(self) -> None:
+        splitter = QSplitter(Qt.Horizontal)
+        for p in ("axial", "coronal", "sagittal"):
+            splitter.addWidget(self.views[p])
+        splitter.setSizes([1, 1, 1])
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(2, 2, 2, 2)
+        bar = QHBoxLayout()
+        bar.addWidget(QLabel("Window preset:"))
+        self.wl_combo = QComboBox()
+        self.wl_combo.addItems(list(WL_PRESETS))
+        self.wl_combo.currentTextChanged.connect(lambda t: self.state.set_window(*WL_PRESETS[t]))
+        bar.addWidget(self.wl_combo)
+        reset = QPushButton("Reset views")
+        reset.clicked.connect(lambda: [v.reset_view() for v in self.views.values()])
+        bar.addWidget(reset)
+        orient = QPushButton("Reset crosshair rotation")
+        orient.setToolTip("Return to standard axial / coronal / sagittal planes (key O)")
+        orient.clicked.connect(lambda: self.state.reset_orientation())
+        bar.addWidget(orient)
+        centre = QPushButton("Centre crosshair")
+        centre.clicked.connect(lambda: self.state.grid and self.state.set_cursor_lps(self.state.grid.center_lps()))
+        bar.addWidget(centre)
+        hint = QLabel("<small>Drag the round handles on a crosshair line to rotate the other two planes (double-oblique MPR).</small>")
+        hint.setStyleSheet("color:#9aa3ad")
+        bar.addWidget(hint)
+        bar.addStretch(1)
+        self.cursor_label = QLabel("")
+        self.cursor_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        bar.addWidget(self.cursor_label)
+        layout.addLayout(bar)
+        layout.addWidget(splitter, 1)
+        self.setCentralWidget(container)
+
+    def _build_study_dock(self) -> None:
+        dock = QDockWidget("A · Study and series", self)
+        dock.setObjectName("study_dock")
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        row = QHBoxLayout()
+        b1 = QPushButton("Import folder…")
+        b1.clicked.connect(self.import_folder)
+        b2 = QPushButton("Import ZIP…")
+        b2.clicked.connect(self.import_zip)
+        row.addWidget(b1)
+        row.addWidget(b2)
+        lay.addLayout(row)
+        self.show_phi = QCheckBox("Show patient identifiers")
+        self.show_phi.setToolTip("Identifiers are hidden by default and are never written to logs or exports.")
+        self.show_phi.toggled.connect(self._update_study_info)
+        lay.addWidget(self.show_phi)
+        self.study_info = QLabel("No study imported.")
+        self.study_info.setWordWrap(True)
+        self.study_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.study_info)
+        self.series_table = QTableWidget(0, 5)
+        self.series_table.setHorizontalHeaderLabels(["#", "Description", "Slices", "Thk", "Status"])
+        self.series_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.series_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.series_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.series_table.verticalHeader().setVisible(False)
+        hh = self.series_table.horizontalHeader()
+        hh.setSectionResizeMode(1, QHeaderView.Stretch)
+        for c in (0, 2, 3, 4):
+            hh.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        self.series_table.itemSelectionChanged.connect(self._series_selected)
+        self.series_table.doubleClicked.connect(lambda _i: self.load_selected_series())
+        lay.addWidget(self.series_table, 2)
+        self.series_details = QPlainTextEdit()
+        self.series_details.setReadOnly(True)
+        self.series_details.setMaximumHeight(190)
+        lay.addWidget(self.series_details, 1)
+        self.load_button = QPushButton("Load selected series")
+        self.load_button.setEnabled(False)
+        self.load_button.clicked.connect(self.load_selected_series)
+        lay.addWidget(self.load_button)
+        dock.setWidget(w)
+        dock.setMinimumWidth(360)
+        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        self.study_dock = dock
+
+    def _build_right_dock(self) -> None:
+        dock = QDockWidget("C · Segmentation and landmarks", self)
+        dock.setObjectName("seg_dock")
+        tabs = QTabWidget()
+        tabs.addTab(self._build_segmentation_tab(), "Segmentation")
+        tabs.addTab(self._build_landmark_tab(), "Landmarks / refinement")
+        dock.setWidget(tabs)
+        dock.setMinimumWidth(380)
+        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self.right_tabs = tabs
+
+    def _build_segmentation_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        g1 = QGroupBox("1 · Model")
+        f1 = QVBoxLayout(g1)
+        self.model_combo = QComboBox()
+        for m in MODELS:
+            self.model_combo.addItem(m.name, m.id)
+        self.model_combo.currentIndexChanged.connect(self._refresh_model_status)
+        f1.addWidget(self.model_combo)
+        self.model_desc = QLabel()
+        self.model_desc.setWordWrap(True)
+        self.model_desc.setStyleSheet("color:#9aa3ad")
+        f1.addWidget(self.model_desc)
+        self.model_status = QLabel()
+        f1.addWidget(self.model_status)
+        row = QHBoxLayout()
+        self.license_button = QPushButton("Licence…")
+        self.license_button.clicked.connect(self.configure_license)
+        self.install_button = QPushButton("Install model weights…")
+        self.install_button.clicked.connect(self.install_weights)
+        row.addWidget(self.license_button)
+        row.addWidget(self.install_button)
+        f1.addLayout(row)
+        lay.addWidget(g1)
+
+        g2 = QGroupBox("2 · CPU inference")
+        f2 = QFormLayout(g2)
+        self.threads_spin = QSpinBox()
+        self.threads_spin.setRange(1, max(1, os.cpu_count() or 1))
+        self.threads_spin.setValue(max(1, (os.cpu_count() or 2) - 1))
+        f2.addRow("CPU threads:", self.threads_spin)
+        f2.addRow(QLabel("<small>Inference runs on the CPU in a separate process. Expect several minutes per study.</small>"))
+        lay.addWidget(g2)
+
+        g3 = QGroupBox("3 · Run")
+        f3 = QVBoxLayout(g3)
+        row = QHBoxLayout()
+        self.run_button = QPushButton("Run segmentation")
+        self.run_button.setStyleSheet("font-weight:bold")
+        self.run_button.clicked.connect(self.run_segmentation)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.cancel_worker)
+        row.addWidget(self.run_button)
+        row.addWidget(self.cancel_button)
+        f3.addLayout(row)
+        self.stage_label = QLabel("Idle")
+        self.stage_label.setWordWrap(True)
+        f3.addWidget(self.stage_label)
+        self.run_progress = QProgressBar()
+        self.run_progress.setRange(0, 100)
+        self.run_progress.setValue(0)
+        f3.addWidget(self.run_progress)
+        self.run_log = QPlainTextEdit()
+        self.run_log.setReadOnly(True)
+        self.run_log.setMaximumBlockCount(4000)
+        self.run_log.setPlaceholderText("Processing log")
+        f3.addWidget(self.run_log, 1)
+        lay.addWidget(g3, 1)
+
+        g4 = QGroupBox("4 · Overlay review")
+        f4 = QVBoxLayout(g4)
+        self.overlay_combo = QComboBox()
+        self.overlay_combo.addItems([OVERLAY_AI, OVERLAY_REFINED, OVERLAY_AUX, OVERLAY_AI_AUX])
+        self.overlay_combo.currentTextChanged.connect(self._update_overlay)
+        f4.addWidget(self.overlay_combo)
+        grid = QGridLayout()
+        self.structure_checks: dict[str, QCheckBox] = {}
+        for idx, s in enumerate(STRUCTURES):
+            cb = QCheckBox(s.key)
+            cb.setToolTip(s.name)
+            cb.setIcon(_swatch(s.color))
+            cb.setChecked(True)
+            cb.toggled.connect(lambda on, code=s.code: self.state.set_code_visible(code, on))
+            grid.addWidget(cb, idx // 4, idx % 4)
+            self.structure_checks[s.key] = cb
+        f4.addLayout(grid)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Opacity"))
+        self.opacity_slider = QSlider(Qt.Horizontal)
+        self.opacity_slider.setRange(0, 100)
+        self.opacity_slider.setValue(int(self.state.opacity * 100))
+        self.opacity_slider.valueChanged.connect(lambda v: self.state.set_opacity(v / 100))
+        row.addWidget(self.opacity_slider)
+        self.outline_check = QCheckBox("Outline")
+        self.outline_check.toggled.connect(self.state.set_outline)
+        row.addWidget(self.outline_check)
+        f4.addLayout(row)
+        lay.addWidget(g4)
+
+        g5 = QGroupBox("5 · Export")
+        f5 = QVBoxLayout(g5)
+        self.include_ct_check = QCheckBox("Include CT volume (NIfTI, no DICOM header)")
+        f5.addWidget(self.include_ct_check)
+        self.export_button = QPushButton("Export results…")
+        self.export_button.clicked.connect(self.export)
+        f5.addWidget(self.export_button)
+        lay.addWidget(g5)
+        return w
+
+    def _build_landmark_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        info = QLabel(
+            "Annular and ostial planes limit the chamber masks. Proposals come from the AI mask interfaces and "
+            "<b>must be reviewed</b>. Refinement writes a separate mask; raw AI masks are never changed."
+        )
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        row = QHBoxLayout()
+        b = QPushButton("Propose from AI masks")
+        b.clicked.connect(self.propose_landmarks)
+        row.addWidget(b)
+        self.new_kind = QComboBox()
+        for k in KINDS:
+            self.new_kind.addItem(k.name, k.kind)
+        row.addWidget(self.new_kind)
+        b = QPushButton("New")
+        b.clicked.connect(self.new_landmark)
+        row.addWidget(b)
+        lay.addLayout(row)
+        self.landmark_tree = QTreeWidget()
+        self.landmark_tree.setHeaderLabels(["Landmark", "Status", "Pts", "Conf.", "Use"])
+        self.landmark_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.landmark_tree.itemSelectionChanged.connect(self._landmark_selected)
+        self.landmark_tree.itemChanged.connect(self._landmark_item_changed)
+        lay.addWidget(self.landmark_tree, 1)
+        self.edit_check = QCheckBox("Edit points in views (drag; Shift+click adds to selected)")
+        self.edit_check.toggled.connect(self._toggle_edit)
+        lay.addWidget(self.edit_check)
+        grid = QGridLayout()
+        buttons = [
+            ("Add point at crosshair", self.add_point_at_cursor),
+            ("Delete last point", self.delete_last_point),
+            ("Jump to", self.jump_to_landmark),
+            ("Mark validated", self.validate_landmark),
+            ("Delete landmark", self.delete_landmark),
+            ("Clear all", self.clear_landmarks),
+            ("Save landmarks…", self.save_landmarks),
+            ("Load landmarks…", self.load_landmarks),
+        ]
+        for idx, (text, fn) in enumerate(buttons):
+            btn = QPushButton(text)
+            btn.clicked.connect(fn)
+            grid.addWidget(btn, idx // 2, idx % 2)
+        lay.addLayout(grid)
+        self.subtract_aux_check = QCheckBox("Also subtract LAA / pulmonary vein / SVC / IVC labels (auxiliary model)")
+        lay.addWidget(self.subtract_aux_check)
+        apply = QPushButton("Apply refinement → refined mask")
+        apply.setStyleSheet("font-weight:bold")
+        apply.clicked.connect(self.apply_refinement)
+        lay.addWidget(apply)
+        self.refine_log = QPlainTextEdit()
+        self.refine_log.setReadOnly(True)
+        self.refine_log.setMaximumHeight(160)
+        lay.addWidget(self.refine_log)
+        return w
+
+    def _build_results_dock(self) -> None:
+        dock = QDockWidget("D · Quantification and quality control", self)
+        dock.setObjectName("results_dock")
+        w = QWidget()
+        lay = QHBoxLayout(w)
+        left = QVBoxLayout()
+        self.results_table = QTableWidget(0, 5)
+        self.results_table.setHorizontalHeaderLabels(["Structure", "AI raw", "Refined", "Unit", "Voxels (AI)"])
+        self.results_table.verticalHeader().setVisible(False)
+        self.results_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.results_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        left.addWidget(self.results_table, 1)
+        note = QLabel(
+            f"<small>{VOLUME_NOTE}<br>{MASS_NOTE}<br><b>EF, EDV, ESV and stroke volume require multiphase analysis and "
+            "are not reported.</b></small>"
+        )
+        note.setWordWrap(True)
+        left.addWidget(note)
+        lay.addLayout(left, 3)
+        right = QVBoxLayout()
+        right.addWidget(QLabel("<b>Quality control</b>"))
+        self.qc_list = QListWidget()
+        right.addWidget(self.qc_list, 1)
+        lay.addLayout(right, 2)
+        dock.setWidget(w)
+        self.addDockWidget(Qt.BottomDockWidgetArea, dock)
+        self.results_dock = dock
+
+    def _build_menus(self) -> None:
+        file_menu = self.menuBar().addMenu("&File")
+        for text, fn, key in (
+            ("Import DICOM folder…", self.import_folder, QKeySequence.Open),
+            ("Import DICOM ZIP…", self.import_zip, None),
+            ("Load synthetic phantom (test data)", self.load_phantom, None),
+            ("Export results…", self.export, QKeySequence.Save),
+        ):
+            act = QAction(text, self)
+            if key is not None:
+                act.setShortcut(key)
+            act.triggered.connect(fn)
+            file_menu.addAction(act)
+        file_menu.addSeparator()
+        act = QAction("Open log folder", self)
+        act.triggered.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(log_dir()))))
+        file_menu.addAction(act)
+        act = QAction("Delete temporary segmentation runs", self)
+        act.triggered.connect(self.clean_runs)
+        file_menu.addAction(act)
+        file_menu.addSeparator()
+        act = QAction("Exit", self)
+        act.triggered.connect(self.close)
+        file_menu.addAction(act)
+        view_menu = self.menuBar().addMenu("&View")
+        for dock in (self.study_dock, self.findChild(QDockWidget, "seg_dock"), self.results_dock):
+            view_menu.addAction(dock.toggleViewAction())
+        help_menu = self.menuBar().addMenu("&Help")
+        act = QAction("User guide", self)
+        act.triggered.connect(lambda: TextDialog("User guide", HELP_HTML, self).exec())
+        help_menu.addAction(act)
+        act = QAction("About / licences", self)
+        act.triggered.connect(lambda: TextDialog("About", about_html(self.versions), self).exec())
+        help_menu.addAction(act)
+
+    # ------------------------------------------------------------------ helpers
+    def _status(self, text: str, busy: bool | None = None) -> None:
+        self.status_label.setText(text)
+        if busy is not None:
+            self.status_progress.setVisible(busy)
+            if busy:
+                self.status_progress.setRange(0, 0)
+
+    def _run_task(self, task: Task, on_done, on_fail=None, on_progress=None) -> None:
+        self._tasks.add(task)
+
+        def done(result):
+            self._tasks.discard(task)
+            on_done(result)
+
+        def fail(msg):
+            self._tasks.discard(task)
+            self._status("Error: " + msg, busy=False)
+            if on_fail:
+                on_fail(msg)
+            else:
+                QMessageBox.critical(self, APPLICATION_NAME, msg)
+
+        task.signals.finished.connect(done)
+        task.signals.failed.connect(fail)
+        if on_progress:
+            task.signals.progress.connect(on_progress)
+        start_task(task)
+
+    def _progress(self, done: int, total: int) -> None:
+        self.status_progress.setVisible(True)
+        self.status_progress.setRange(0, max(total, 1))
+        self.status_progress.setValue(done)
+
+    def _cursor_changed(self) -> None:
+        if self.state.grid is None:
+            return
+        from cardiac_cta.geometry.coords import lps_to_ras
+
+        lps = self.state.cursor_lps
+        ras = lps_to_ras(lps)
+        hu = self.state.value_at_cursor()
+        self.cursor_label.setText(
+            f"RAS ({ras[0]:.1f}, {ras[1]:.1f}, {ras[2]:.1f}) mm   LPS ({lps[0]:.1f}, {lps[1]:.1f}, {lps[2]:.1f}) mm   "
+            f"{'' if hu is None else f'{hu:.0f} HU'}"
+        )
+
+    # ------------------------------------------------------------------ import
+    def import_folder(self) -> None:
+        start = str(self.settings.value("last_dir", str(Path.home())))
+        path = QFileDialog.getExistingDirectory(self, "Select DICOM folder", start)
+        if path:
+            self.settings.setValue("last_dir", path)
+            self.scan(Path(path))
+
+    def import_zip(self) -> None:
+        start = str(self.settings.value("last_dir", str(Path.home())))
+        path, _ = QFileDialog.getOpenFileName(self, "Select ZIP archive with DICOM files", start, "ZIP archives (*.zip)")
+        if path:
+            self.settings.setValue("last_dir", str(Path(path).parent))
+            self.scan(Path(path))
+
+    def load_phantom(self) -> None:
+        import tempfile
+
+        from cardiac_cta.synthetic import write_demo_study
+
+        folder = write_demo_study(Path(tempfile.mkdtemp(prefix="cctawb_phantom_")))
+        self.scan(folder)
+
+    def scan(self, path: Path) -> None:
+        self._status(f"Scanning {path.name} …", busy=True)
+        self.series_table.setRowCount(0)
+        self.load_button.setEnabled(False)
+        self._run_task(Task(scan_path, path), self._scan_done, on_progress=self._progress)
+
+    def _scan_done(self, series: list[SeriesInfo]) -> None:
+        self.series = series
+        self.series_table.setRowCount(len(series))
+        best = default_series(series)
+        for row, s in enumerate(series):
+            status = {STATUS_SUPPORTED: "CT stack", STATUS_LOCALIZER: "localizer"}.get(s.status, "not supported")
+            values = [
+                "" if s.series_number is None else str(s.series_number),
+                s.description + (f"  [{s.phase_label}]" if s.phase_label else ""),
+                str(s.n_slices),
+                "" if not s.slice_thickness else f"{s.slice_thickness:g}",
+                status,
+            ]
+            for col, v in enumerate(values):
+                item = QTableWidgetItem(v)
+                if s.status != STATUS_SUPPORTED:
+                    item.setForeground(QBrush(QColor(140, 140, 140)))
+                if s is best:
+                    item.setBackground(QBrush(QColor(40, 90, 60)))
+                self.series_table.setItem(row, col, item)
+        self._update_study_info()
+        n_ok = sum(s.is_loadable for s in series)
+        self._status(f"Found {len(series)} series ({n_ok} loadable CT stacks). Suggested series highlighted.", busy=False)
+        if best is not None:
+            self.series_table.selectRow(series.index(best))
+
+    def _update_study_info(self) -> None:
+        if not self.series:
+            return
+        s = self.series[0]
+        from cardiac_cta.dicom.loader import pseudonym_for
+
+        if self.show_phi.isChecked():
+            who = f"Patient: {s.patient_name or '-'} · ID {s.patient_id or '-'} · {s.patient_sex or '-'} · {s.patient_age or '-'}"
+        else:
+            who = f"Patient identifiers hidden · study pseudonym {pseudonym_for(s).split('-')[0]}-{s.study_uid[-6:] and pseudonym_for(s)[2:8]}"
+        self.study_info.setText(
+            f"{who}<br>Study: {s.study_description or '-'} · {s.study_date[:4] + '-…' if s.study_date and not self.show_phi.isChecked() else s.study_date or '-'}"
+            f"<br>Scanner: {s.manufacturer} {s.model_name}"
+        )
+
+    def _selected_series(self) -> SeriesInfo | None:
+        rows = self.series_table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        return self.series[rows[0].row()]
+
+    def _series_selected(self) -> None:
+        s = self._selected_series()
+        if s is None:
+            return
+        lines = [s.display_name(), *s.summary_lines()]
+        if s.reasons:
+            lines += ["", "Cannot be loaded:", *s.reasons]
+        if s.warnings:
+            lines += ["", "Warnings:", *s.warnings]
+        self.series_details.setPlainText("\n".join(lines))
+        self.load_button.setEnabled(s.is_loadable)
+
+    def load_selected_series(self) -> None:
+        s = self._selected_series()
+        if s is None or not s.is_loadable:
+            return
+        if self.worker is not None and self.worker.is_running():
+            QMessageBox.warning(self, APPLICATION_NAME, "Wait for the running job to finish or cancel it first.")
+            return
+        self._status(f"Loading {s.display_name()} …", busy=True)
+
+        def job(progress, cancelled):
+            ct = load_series(s, progress=progress, cancelled=cancelled)
+            session = Session()
+            session.set_ct(ct)
+            return ct, session
+
+        self._run_task(Task(job), self._series_loaded, on_progress=self._progress)
+
+    def _series_loaded(self, result) -> None:
+        ct, session = result
+        self.session = session
+        self.state.set_volume(np.asarray(session.display_array()), session.grid, owner=session.display_image)
+        self._sync_landmarks()
+        self._update_results()
+        self.run_log.clear()
+        warn = "" if not ct.warnings else "  Warnings: " + " ".join(ct.warnings)
+        size = ct.image.GetSize()
+        sp = ct.image.GetSpacing()
+        self._status(
+            f"Loaded {ct.description}: {size[0]}×{size[1]}×{size[2]} voxels, {sp[0]:.3f}×{sp[1]:.3f}×{sp[2]:.3f} mm.{warn}",
+            busy=False,
+        )
+        if ct.warnings:
+            self.series_details.appendPlainText("\nLoaded with warnings:\n" + "\n".join(ct.warnings))
+        self._refresh_model_status()
+
+    # ------------------------------------------------------------------ model management
+    def current_model(self) -> ModelSpec:
+        return MODELS_BY_ID[self.model_combo.currentData()]
+
+    def _set_model_state(self, state: totalseg.ModelState, detail: str = "") -> None:
+        self.model_state = state
+        color = STATE_COLORS.get(state, "#cccccc")
+        self.model_status.setText(f"<b style='color:{color}'>● {state.value}</b> {detail}")
+
+    def _refresh_model_status(self) -> None:
+        spec = self.current_model()
+        self.model_desc.setText(spec.description)
+        if self.worker is not None and self.worker.is_running():
+            return
+        try:
+            avail = totalseg.availability(spec)
+        except Exception as exc:  # noqa: BLE001
+            self._set_model_state(totalseg.ModelState.UNAVAILABLE, f"({type(exc).__name__})")
+            return
+        state = avail.state(spec)
+        detail = ""
+        if state == totalseg.ModelState.UNAVAILABLE:
+            detail = f"— weights not installed (tasks {', '.join(map(str, avail.weights_missing))})"
+        elif state == totalseg.ModelState.LICENSE_UNAVAILABLE:
+            detail = "— enter a licence number (free for non-commercial use)"
+        elif spec.requires_license:
+            detail = f"— licence {avail.license_masked}"
+        self._set_model_state(state, detail)
+        self.license_button.setVisible(spec.requires_license)
+        self.install_button.setEnabled(bool(avail.weights_missing))
+        self.run_button.setEnabled(state == totalseg.ModelState.READY and self.session.ct is not None)
+
+    def configure_license(self) -> None:
+        spec = self.current_model()
+        dlg = LicenseDialog(spec, need_key=True, parent=self)
+        if dlg.exec() != LicenseDialog.Accepted:
+            return
+        self._start_worker("license", totalseg.worker_command("set-license", "--key", dlg.license_key()))
+
+    def install_weights(self) -> None:
+        spec = self.current_model()
+        avail = totalseg.availability(spec)
+        if spec.requires_license and not avail.license_ok:
+            self.configure_license()
+            return
+        dlg = LicenseDialog(spec, need_key=False, parent=self)
+        if dlg.exec() != LicenseDialog.Accepted:
+            return
+        self._set_model_state(totalseg.ModelState.DOWNLOADING)
+        self._start_worker("download", totalseg.worker_command("download", "--model", spec.id))
+
+    # ------------------------------------------------------------------ worker process
+    def _start_worker(self, kind: str, command: list[str]) -> None:
+        if self.worker is not None and self.worker.is_running():
+            QMessageBox.warning(self, APPLICATION_NAME, "Another job is running.")
+            return
+        totalseg.ensure_config()
+        self.worker_kind = kind
+        self.worker = WorkerProcess(command, totalseg.worker_environment(self.threads_spin.value()), self)
+        self.worker.event.connect(self._worker_event)
+        self.worker.line.connect(self._worker_line)
+        self.worker.percent.connect(self.run_progress.setValue)
+        self.worker.finished.connect(self._worker_finished)
+        self.run_started = time.time()
+        self.elapsed_timer.start(1000)
+        self.run_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        self.install_button.setEnabled(False)
+        self.run_progress.setRange(0, 100)
+        self.run_progress.setValue(0)
+        self.stage_label.setText({"license": "Validating licence…", "download": "Downloading model weights…", "run": "Starting inference…"}[kind])
+        self.run_log.appendPlainText(f"--- {kind} started {datetime.now():%Y-%m-%d %H:%M:%S}")
+        self.session.log(f"Worker '{kind}' started")
+        self.worker.start()
+
+    def _tick(self) -> None:
+        if self.worker is not None and self.worker.is_running():
+            el = int(time.time() - self.run_started)
+            self.statusBar().showMessage(f"{self.worker_kind}: {el // 60:d}:{el % 60:02d} elapsed", 1500)
+
+    def _worker_event(self, ev: dict) -> None:
+        kind = ev.get("event")
+        if kind == "stage":
+            self.stage_label.setText(ev.get("text", ""))
+            self.run_log.appendPlainText("» " + ev.get("text", ""))
+            if self.worker_kind == "run":
+                self.run_progress.setRange(0, 0)
+        elif kind == "versions":
+            self.versions = {k: v for k, v in ev.items() if k != "event"}
+            self.run_log.appendPlainText("Versions: " + ", ".join(f"{k} {v}" for k, v in self.versions.items()))
+        elif kind == "error":
+            self.run_log.appendPlainText("ERROR: " + ev.get("text", ""))
+        elif kind == "done":
+            self.run_log.appendPlainText("✓ " + ev.get("text", ""))
+
+    def _worker_line(self, text: str) -> None:
+        self.run_log.appendPlainText(text)
+        self.session.log(text)
+        low = text.lower()
+        if self.worker_kind == "run" and any(k in low for k in ("predicting", "resampling", "saving", "cropping", "rough")):
+            self.stage_label.setText(text[:160])
+
+    def cancel_worker(self) -> None:
+        if self.worker is not None and self.worker.is_running():
+            self.worker.kill()
+            self.run_log.appendPlainText("Cancelled by user.")
+
+    def _worker_finished(self, code: int) -> None:
+        self.elapsed_timer.stop()
+        self.cancel_button.setEnabled(False)
+        self.run_progress.setRange(0, 100)
+        kind = self.worker_kind
+        errors = [e.get("text", "") for e in (self.worker.events if self.worker else []) if e.get("event") == "error"]
+        elapsed = time.time() - self.run_started
+        self.session.log(f"Worker '{kind}' finished with exit code {code} after {elapsed:.0f} s")
+        if code == 0:
+            self.run_progress.setValue(100)
+            if kind == "run":
+                self._set_model_state(totalseg.ModelState.COMPLETED, f"in {elapsed / 60:.1f} min")
+                self.stage_label.setText("Inference completed. Loading masks…")
+                self._load_inference_output(elapsed)
+                return
+            self.stage_label.setText("Licence accepted." if kind == "license" else "Model weights installed.")
+        else:
+            msg = errors[-1] if errors else f"exit code {code}"
+            if kind == "run":
+                self._set_model_state(totalseg.ModelState.FAILED, "")
+                self.stage_label.setText("Inference failed: " + msg)
+            else:
+                self.stage_label.setText(f"{kind.capitalize()} failed: {msg}")
+            QMessageBox.critical(self, APPLICATION_NAME, f"{kind.capitalize()} failed:\n\n{msg}\n\nSee the processing log for details.")
+        self._refresh_model_status()
+
+    # ------------------------------------------------------------------ inference
+    def run_segmentation(self) -> None:
+        if self.session.ct is None:
+            QMessageBox.information(self, APPLICATION_NAME, "Load a CT series first.")
+            return
+        spec = self.current_model()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.run_dir = runs_dir() / f"{self.session.ct.pseudonym}_{spec.task}_{stamp}"
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        ct = self.session.ct
+        self._set_model_state(totalseg.ModelState.RUNNING)
+        self.stage_label.setText("Writing CT as NIfTI (LPS geometry preserved)…")
+        run_dir = self.run_dir
+
+        def write(progress, cancelled):
+            path = run_dir / "ct.nii.gz"
+            sitk.WriteImage(ct.image, str(path), useCompression=True)
+            return path
+
+        def written(path: Path):
+            self._start_worker(
+                "run",
+                totalseg.worker_command(
+                    "run",
+                    "--model",
+                    spec.id,
+                    "--input",
+                    str(path),
+                    "--output",
+                    str(run_dir / "model_output.nii.gz"),
+                    "--threads",
+                    str(self.threads_spin.value()),
+                ),
+            )
+
+        self._run_task(Task(write), written)
+
+    def _load_inference_output(self, elapsed: float) -> None:
+        spec = self.current_model()
+        ct = self.session.ct
+        out = self.run_dir / "model_output.nii.gz"
+        prov = {
+            "versions": self.versions,
+            "inference_seconds": round(elapsed, 1),
+            "threads": self.threads_spin.value(),
+            "device": "cpu",
+            "run_folder": str(self.run_dir),
+        }
+        write_run_manifest(self.run_dir, {"model": spec.id, "task": spec.task, **prov, "ct_geometry": ct.geometry_dict()})
+
+        def job(progress, cancelled):
+            return load_model_output(out, ct.image, spec, prov)
+
+        def done(result):
+            if "LV" in spec.expected_keys:
+                self.session.ai = result
+                self.session.refined = None
+                self.overlay_combo.setCurrentText(OVERLAY_AI if self.session.auxiliary is None else OVERLAY_AI_AUX)
+            else:
+                self.session.auxiliary = result
+                self.overlay_combo.setCurrentText(OVERLAY_AUX if self.session.ai is None else OVERLAY_AI_AUX)
+            self.session.log(f"Segmentation loaded ({spec.id}): " + "; ".join(result.geometry_notes))
+            self._update_overlay()
+            self._update_results()
+            self._set_model_state(totalseg.ModelState.LOADED, f"— {len(result.present_keys())} structures")
+            self.stage_label.setText("Segmentation loaded. " + " ".join(result.geometry_notes))
+            self.run_button.setEnabled(True)
+
+        def fail(msg):
+            self._set_model_state(totalseg.ModelState.FAILED, "")
+            self.stage_label.setText("Could not load the model output: " + msg)
+            QMessageBox.critical(self, APPLICATION_NAME, "Could not load the model output:\n\n" + msg)
+
+        self._run_task(Task(job), done, on_fail=fail)
+
+    # ------------------------------------------------------------------ overlay and results
+    def _update_overlay(self) -> None:
+        if self.session.ct is None:
+            return
+        self.state.set_labels(self.session.overlay_labels(self.overlay_combo.currentText()))
+
+    def _update_results(self) -> None:
+        s = self.session
+        self.results_table.setRowCount(0)
+        self.qc_list.clear()
+        if s.ai is None and s.auxiliary is None:
+            return
+        rows: list[list[str]] = []
+        if s.ai is not None:
+            keys = tuple(k for k in ("LV", "RV", "LA", "RA", "MYO", "AO", "PA") if k in s.ai.model.label_map.values())
+            ai_m = {m.key: m for m in compute_measurements(s.ai.labels, keys)}
+            ref_m = {m.key: m for m in compute_measurements(s.refined.labels, keys)} if s.refined else {}
+            for k in keys:
+                rows.append(
+                    [
+                        BY_KEY[k].name,
+                        f"{ai_m[k].volume_ml:.1f}",
+                        f"{ref_m[k].volume_ml:.1f}" if k in ref_m else "—",
+                        "mL",
+                        str(ai_m[k].voxels),
+                    ]
+                )
+            mass = lv_mass_g(list(ai_m.values()))
+            mass_r = lv_mass_g(list(ref_m.values())) if ref_m else None
+            if mass is not None:
+                rows.append(
+                    [
+                        "Estimated LV myocardial mass (×1.05 g/mL)",
+                        f"{mass:.1f}",
+                        "—" if mass_r is None else f"{mass_r:.1f}",
+                        "g",
+                        "",
+                    ]
+                )
+        if s.auxiliary is not None:
+            keys = tuple(dict.fromkeys(s.auxiliary.model.label_map.values()))
+            for m in compute_measurements(s.auxiliary.labels, keys):
+                rows.append([f"{m.name} (auxiliary model)", f"{m.volume_ml:.1f}", "—", "mL", str(m.voxels)])
+        self.results_table.setRowCount(len(rows))
+        for r, vals in enumerate(rows):
+            for c, v in enumerate(vals):
+                item = QTableWidgetItem(v)
+                if c in (1, 2, 4):
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.results_table.setItem(r, c, item)
+        target = s.ai or s.auxiliary
+        flags = quality_flags(target.labels, target.model.expected_keys, target.geometry_notes)
+        if s.refined is not None:
+            flags += [f for f in quality_flags(s.refined.labels, s.refined.model.expected_keys) if f.code != "ok"]
+        colors = {"error": QColor(220, 70, 70), "warning": QColor(230, 160, 40), "info": QColor(120, 190, 130)}
+        for f in flags:
+            item = QListWidgetItem(f"[{f.severity.upper()}] {f.message}")
+            item.setForeground(QBrush(colors.get(f.severity, QColor(200, 200, 200))))
+            self.qc_list.addItem(item)
+
+    # ------------------------------------------------------------------ landmarks
+    def _sync_landmarks(self) -> None:
+        self.state.landmarks = self.session.landmarks
+        self.landmark_tree.blockSignals(True)
+        self.landmark_tree.clear()
+        for lm in self.session.landmarks:
+            item = QTreeWidgetItem(
+                [lm.title, lm.status, str(len(lm.points_lps)), "" if lm.confidence is None else f"{lm.confidence:.2f}", ""]
+            )
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(4, Qt.Checked if lm.enabled else Qt.Unchecked)
+            item.setData(0, Qt.UserRole, lm.uid)
+            color = {"validated": QColor(0, 200, 110), "auto-proposed": QColor(240, 160, 0)}.get(lm.status)
+            if color:
+                item.setForeground(1, QBrush(color))
+            self.landmark_tree.addTopLevelItem(item)
+            if lm is self.state.active_landmark:
+                item.setSelected(True)
+        self.landmark_tree.blockSignals(False)
+        self.state.landmarksChanged.emit()
+
+    def _landmarks_edited(self) -> None:
+        self._sync_landmarks()
+
+    def _current_landmark(self) -> Landmark | None:
+        items = self.landmark_tree.selectedItems()
+        if not items:
+            return None
+        uid = items[0].data(0, Qt.UserRole)
+        return next((lm for lm in self.session.landmarks if lm.uid == uid), None)
+
+    def _landmark_selected(self) -> None:
+        self.state.active_landmark = self._current_landmark()
+        self.state.landmarksChanged.emit()
+
+    def _landmark_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        if column != 4:
+            return
+        uid = item.data(0, Qt.UserRole)
+        for lm in self.session.landmarks:
+            if lm.uid == uid:
+                lm.enabled = item.checkState(4) == Qt.Checked
+
+    def _toggle_edit(self, on: bool) -> None:
+        self.state.edit_landmarks = on
+
+    def propose_landmarks(self) -> None:
+        if self.session.ai is None:
+            QMessageBox.information(self, APPLICATION_NAME, "Run or load an AI chamber segmentation first.")
+            return
+        self._status("Proposing landmarks from mask interfaces…", busy=True)
+
+        def job(progress, cancelled):
+            return self.session.propose_landmarks()
+
+        def done(props: list[Landmark]):
+            kinds = {p.kind for p in props}
+            self.session.landmarks = [lm for lm in self.session.landmarks if lm.kind not in kinds or lm.status == STATUS_VALIDATED] + props
+            self._sync_landmarks()
+            missing = [KINDS_BY_ID[k].name for k in ("mitral", "tricuspid", "aortic", "pulmonary") if k not in kinds]
+            msg = f"Proposed {len(props)} landmark(s)."
+            if missing:
+                msg += " Not found (place manually): " + ", ".join(missing) + "."
+            self._status(msg, busy=False)
+
+        self._run_task(Task(job), done)
+
+    def new_landmark(self) -> None:
+        if self.session.ct is None:
+            return
+        kind = self.new_kind.currentData()
+        n = sum(1 for lm in self.session.landmarks if lm.kind == kind) + 1
+        lm = Landmark(kind=kind, status=STATUS_MANUAL, label=f"{KINDS_BY_ID[kind].name} {n}" if KINDS_BY_ID[kind].multiple else "")
+        self.session.landmarks.append(lm)
+        self.state.active_landmark = lm
+        self.edit_check.setChecked(True)
+        self._sync_landmarks()
+        self._status("New landmark: Shift+click in any view (or 'Add point at crosshair') to add at least 3 points on the annulus/ostium.")
+
+    def add_point_at_cursor(self) -> None:
+        lm = self._current_landmark()
+        if lm is None:
+            return
+        lm.points_lps.append(self.state.cursor_lps.copy())
+        lm.mark_edited()
+        self._sync_landmarks()
+
+    def delete_last_point(self) -> None:
+        lm = self._current_landmark()
+        if lm and lm.points_lps:
+            lm.points_lps.pop()
+            lm.mark_edited()
+            self._sync_landmarks()
+
+    def jump_to_landmark(self) -> None:
+        lm = self._current_landmark()
+        if lm is None or not lm.points_lps:
+            return
+        plane = lm.plane()
+        self.state.set_cursor_lps(plane.point if plane else lm.points_lps[0])
+
+    def validate_landmark(self) -> None:
+        lm = self._current_landmark()
+        if lm is None:
+            return
+        if lm.plane() is None:
+            QMessageBox.information(self, APPLICATION_NAME, "A landmark needs at least 3 non-collinear points.")
+            return
+        lm.status = STATUS_VALIDATED
+        self._sync_landmarks()
+
+    def delete_landmark(self) -> None:
+        lm = self._current_landmark()
+        if lm is None:
+            return
+        self.session.landmarks.remove(lm)
+        self.state.active_landmark = None
+        self._sync_landmarks()
+
+    def clear_landmarks(self) -> None:
+        if self.session.landmarks and QMessageBox.question(self, APPLICATION_NAME, "Delete all landmarks?") == QMessageBox.Yes:
+            self.session.landmarks = []
+            self.state.active_landmark = None
+            self._sync_landmarks()
+
+    def save_landmarks(self) -> None:
+        if not self.session.landmarks or self.session.ct is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Save landmarks", f"{self.session.ct.pseudonym}_landmarks.json", "JSON (*.json)")
+        if path:
+            save_landmarks(Path(path), self.session.landmarks, {"study_pseudonym": self.session.ct.pseudonym})
+
+    def load_landmarks(self) -> None:
+        if self.session.ct is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Load landmarks", "", "JSON (*.json)")
+        if path:
+            try:
+                self.session.landmarks += load_landmarks(Path(path))
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.critical(self, APPLICATION_NAME, f"Could not read landmarks: {exc}")
+                return
+            self._sync_landmarks()
+
+    def apply_refinement(self) -> None:
+        if self.session.ai is None:
+            QMessageBox.information(self, APPLICATION_NAME, "An AI chamber segmentation is required.")
+            return
+        unvalidated = [lm.title for lm in self.session.landmarks if lm.enabled and lm.status != STATUS_VALIDATED]
+        if unvalidated:
+            ans = QMessageBox.question(
+                self,
+                APPLICATION_NAME,
+                "These landmarks have not been marked as validated:\n\n" + "\n".join(unvalidated) + "\n\nApply them anyway?",
+            )
+            if ans != QMessageBox.Yes:
+                return
+        subtract = self.subtract_aux_check.isChecked()
+        if subtract and self.session.auxiliary is None:
+            QMessageBox.information(
+                self, APPLICATION_NAME, "Run the auxiliary model (TotalSegmentator total, cardiac structures) first, or untick the option."
+            )
+            return
+        self._status("Applying refinement…", busy=True)
+
+        def job(progress, cancelled):
+            return self.session.apply_refinement(subtract)
+
+        def done(_res):
+            lines = [
+                f"{st.landmark} → {st.structure}: removed {st.removed_voxels} voxels ({st.removed_ml:.1f} mL) {st.note}"
+                for st in self.session.refinement_log
+            ]
+            self.refine_log.setPlainText("\n".join(lines) or "Nothing to refine (no enabled landmark with ≥3 points).")
+            self.overlay_combo.setCurrentText(OVERLAY_REFINED)
+            self._update_overlay()
+            self._update_results()
+            self._status("Refined mask created. Raw AI masks are unchanged.", busy=False)
+
+        self._run_task(Task(job), done)
+
+    # ------------------------------------------------------------------ export
+    def export(self) -> None:
+        s = self.session
+        if s.ct is None or (s.ai is None and s.auxiliary is None):
+            QMessageBox.information(self, APPLICATION_NAME, "Nothing to export yet: load a series and run segmentation.")
+            return
+        base = QFileDialog.getExistingDirectory(self, "Choose export folder", str(self.settings.value("export_dir", str(Path.home()))))
+        if not base:
+            return
+        self.settings.setValue("export_dir", base)
+        out = Path(base) / f"{s.ct.pseudonym}_{datetime.now():%Y%m%d_%H%M%S}"
+        self._status("Exporting…", busy=True)
+
+        def job(progress, cancelled):
+            return export_results(
+                out,
+                pseudonym=s.ct.pseudonym,
+                ct=s.ct.image,
+                ai=s.ai or s.auxiliary,
+                refined=s.refined,
+                auxiliary=s.auxiliary if s.ai is not None else None,
+                landmarks=s.landmarks,
+                refinement_log=s.refinement_log,
+                processing_log="\n".join(s.log_lines),
+                include_ct=self.include_ct_check.isChecked(),
+            )
+
+        def done(written):
+            self._status(f"Exported {len(written)} files to {out}", busy=False)
+            box = QMessageBox(self)
+            box.setWindowTitle(APPLICATION_NAME)
+            box.setText(f"Exported {len(written)} files to:\n{out}")
+            open_btn = box.addButton("Open folder", QMessageBox.AcceptRole)
+            box.addButton(QMessageBox.Close)
+            box.exec()
+            if box.clickedButton() is open_btn:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
+
+        self._run_task(Task(job), done)
+
+    def clean_runs(self) -> None:
+        root = runs_dir()
+        runs = [p for p in root.iterdir() if p.is_dir()]
+        if not runs:
+            QMessageBox.information(self, APPLICATION_NAME, "No temporary runs to delete.")
+            return
+        if QMessageBox.question(
+            self, APPLICATION_NAME, f"Delete {len(runs)} temporary run folder(s) (CT NIfTI copies and raw model outputs) in\n{root}?"
+        ) == QMessageBox.Yes:
+            for p in runs:
+                shutil.rmtree(p, ignore_errors=True)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self.worker is not None and self.worker.is_running():
+            if QMessageBox.question(self, APPLICATION_NAME, "A job is running. Stop it and quit?") != QMessageBox.Yes:
+                event.ignore()
+                return
+            self.worker.kill()
+        self.settings.setValue("geometry", self.saveGeometry())
+        super().closeEvent(event)

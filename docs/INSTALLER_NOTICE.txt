@@ -1,0 +1,24 @@
+CARDIAC CTA WORKBENCH - RESEARCH USE ONLY
+
+This software is a research prototype. It is not a medical device, has not been
+cleared or approved by any regulatory authority, and must not be used for
+diagnosis, treatment or any clinical decision.
+
+All image processing runs on this computer. Patient images are never uploaded.
+The application uses the network only when you ask it to download AI model weights
+or validate a TotalSegmentator licence number.
+
+AI MODEL WEIGHTS ARE NOT INCLUDED IN THIS INSTALLER.
+- TotalSegmentator "heartchambers_highres" weights are licensed by their authors:
+  free for non-commercial use with a personal licence number
+  (https://backend.totalsegmentator.com/license-academic/), commercial use requires
+  a paid licence. The application downloads them only after you enter your licence
+  number and accept the terms.
+- TotalSegmentator open weights (used for cropping and the auxiliary vessel/appendage
+  model) are released under the Apache-2.0 licence.
+
+Application source code: Apache-2.0. Third-party components (Python, Qt/PySide6 under
+LGPLv3, PyTorch, nnU-Net, SimpleITK, pydicom, NumPy, SciPy, nibabel, openpyxl) are
+distributed under their own licences.
+
+By installing you confirm that you understand these conditions.

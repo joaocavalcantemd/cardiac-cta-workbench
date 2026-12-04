@@ -1,0 +1,105 @@
+name: Windows build, tests and installer
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_ai_test:
+        description: "Download open TotalSegmentator weights and run real CPU inference on a public cardiac CTA"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      PYTHONUTF8: "1"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+          pip install -e . --no-deps
+          python -c "import torch, PySide6, SimpleITK, pydicom, totalsegmentator, nnunetv2; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())"
+
+      - name: Unit and integration tests
+        run: python -m pytest -q --junitxml=test-results.xml
+
+      - name: Build with PyInstaller
+        run: |
+          python packaging/make_icon.py
+          pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/CardiacCTAWorkbench.spec
+
+      - name: Smoke test frozen application (launch, import, MPR, worker imports torch)
+        run: |
+          dist\CardiacCTAWorkbench\CardiacCTAWorkbench-cli.exe --smoke-test --check-worker --screenshot smoke-frozen.png
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+        shell: pwsh
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $version = python -c "import sys; sys.path.insert(0,'src'); from cardiac_cta.version import __version__; print(__version__)"
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc /DAppVersion=$version packaging\installer.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Item dist\installer\CardiacCTAWorkbench-Setup.exe | Format-List Name, Length
+
+      - name: Clean install and launch test
+        shell: pwsh
+        run: |
+          $target = "$env:RUNNER_TEMP\cctawb-install"
+          Start-Process -Wait -FilePath dist\installer\CardiacCTAWorkbench-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER","/DIR=$target","/LOG=$env:RUNNER_TEMP\install.log"
+          if (-not (Test-Path "$target\CardiacCTAWorkbench.exe")) { Get-Content "$env:RUNNER_TEMP\install.log"; exit 1 }
+          & "$target\CardiacCTAWorkbench-cli.exe" --smoke-test --check-worker --screenshot smoke-installed.png
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # GUI executable starts and stays up (no import error dialog)
+          $p = Start-Process -FilePath "$target\CardiacCTAWorkbench.exe" -PassThru
+          Start-Sleep -Seconds 25
+          if ($p.HasExited) { Write-Error "GUI exited early with code $($p.ExitCode)"; exit 1 }
+          Stop-Process -Id $p.Id
+          Start-Process -Wait -FilePath "$target\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES"
+
+      - name: Real-data import and actual AI inference (frozen worker, CPU)
+        if: github.event_name != 'workflow_dispatch' || inputs.run_ai_test
+        env:
+          TOTALSEG_LICENSE: ${{ secrets.TOTALSEG_LICENSE }}
+        run: python packaging/ci_ai_test.py dist\CardiacCTAWorkbench\CardiacCTAWorkbench-cli.exe ${{ runner.temp }}\aitest
+
+      - name: Collect AI test report
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force reports | Out-Null
+          Copy-Item -ErrorAction SilentlyContinue "${{ runner.temp }}\aitest\*.json","${{ runner.temp }}\aitest\*.log" reports\
+          Copy-Item -ErrorAction SilentlyContinue smoke-*.png, test-results.xml reports\
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-reports
+          path: reports
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CardiacCTAWorkbench-Setup
+          path: dist/installer/CardiacCTAWorkbench-Setup.exe
+          compression-level: 0

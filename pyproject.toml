@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cardiac-cta-workbench"
+dynamic = ["version"]
+description = "Research Windows desktop application for cardiac CTA viewing, AI chamber segmentation and volumetry."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = { text = "Apache-2.0" }
+dependencies = [
+  "PySide6-Essentials>=6.7",
+  "SimpleITK>=2.3.1",
+  "pydicom>=3.0",
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "openpyxl>=3.1",
+  "nibabel>=5.2",
+  "TotalSegmentator==2.18.0",
+  "torch>=2.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-qt>=4.4", "pyinstaller>=6.10", "pillow>=10"]
+
+[project.scripts]
+cardiac-cta-workbench = "cardiac_cta.app:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "cardiac_cta.version.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+addopts = "-q"
+qt_api = "pyside6"

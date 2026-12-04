@@ -1,0 +1,12 @@
+# Runtime dependencies, pinned for reproducible Windows builds (Python 3.11).
+PySide6-Essentials==6.12.1
+SimpleITK==2.5.8
+pydicom==3.0.2
+numpy==2.5.3
+scipy==1.17.1
+openpyxl==3.1.5
+nibabel==5.5.0
+TotalSegmentator==2.18.0
+nnunetv2==2.8.1
+# CPU-only PyTorch (the default Windows wheel on PyPI is CPU-only)
+torch==2.15.0

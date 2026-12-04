@@ -1,0 +1,216 @@
+"""Out-of-process worker for TotalSegmentator.
+
+Started by the GUI with a structured argument list (never a shell string):
+
+    CardiacCTAWorkbench.exe --worker run --model ts_heartchambers_highres --input ct.nii.gz --output seg.nii.gz
+    python -m cardiac_cta.worker run ...
+
+Running inference in a separate process keeps the GUI responsive, isolates
+crashes and memory use of PyTorch, and gives a clean, capturable log.
+Machine-readable events are printed as ``@@EVENT {json}`` lines.
+
+Exit codes: 0 success, 2 failure, 3 licence missing/invalid, 4 download failed, 5 bad arguments.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import sys
+import time
+import traceback
+from pathlib import Path
+
+EXIT_OK, EXIT_FAIL, EXIT_LICENSE, EXIT_DOWNLOAD, EXIT_ARGS = 0, 2, 3, 4, 5
+
+
+def emit(kind: str, **payload) -> None:
+    print("@@EVENT " + json.dumps({"event": kind, **payload}), flush=True)
+
+
+def _prepare() -> None:
+    from cardiac_cta.segmentation import totalseg
+
+    os.environ.setdefault("TOTALSEG_HOME_DIR", str(totalseg.ts_home()))
+    totalseg.ensure_config()
+
+
+def _versions() -> dict:
+    import torch
+
+    from cardiac_cta.segmentation.totalseg import upstream_version
+    from cardiac_cta.version import __version__
+
+    info = {
+        "workbench": __version__,
+        "totalsegmentator": upstream_version(),
+        "torch": torch.__version__,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "cpu_count": os.cpu_count(),
+    }
+    try:
+        from importlib.metadata import version
+
+        info["nnunetv2"] = version("nnunetv2")
+    except Exception:  # noqa: BLE001
+        info["nnunetv2"] = "unknown"
+    return info
+
+
+def cmd_versions(_args) -> int:
+    emit("versions", **_versions())
+    return EXIT_OK
+
+
+def cmd_set_license(args) -> int:
+    _prepare()
+    from totalsegmentator.config import is_valid_license, set_config_key, setup_totalseg
+
+    key = args.key.strip()
+    setup_totalseg()
+    emit("stage", text="Validating licence number with the TotalSegmentator licence server")
+    try:
+        valid = is_valid_license(key)
+    except Exception as exc:  # noqa: BLE001
+        emit("error", text=f"Licence server could not be reached: {type(exc).__name__}")
+        return EXIT_LICENSE
+    if not valid:
+        emit("error", text="The licence server reports this licence number as invalid.")
+        return EXIT_LICENSE
+    set_config_key("license_number", key)
+    _prepare()  # keep usage statistics off
+    emit("done", text="Licence number accepted and stored.")
+    return EXIT_OK
+
+
+def cmd_download(args) -> int:
+    _prepare()
+    from cardiac_cta.segmentation.models import MODELS_BY_ID
+    from cardiac_cta.segmentation.totalseg import weights_installed
+
+    spec = MODELS_BY_ID[args.model]
+    from totalsegmentator.config import setup_nnunet, setup_totalseg
+    from totalsegmentator.libs import download_pretrained_weights
+
+    setup_nnunet()
+    setup_totalseg()
+    for idx, task_id in enumerate(spec.weight_ids, start=1):
+        if weights_installed(task_id):
+            emit("stage", text=f"Weights for task {task_id} already installed ({idx}/{len(spec.weight_ids)})")
+            continue
+        emit("stage", text=f"Downloading weights for task {task_id} ({idx}/{len(spec.weight_ids)})")
+        try:
+            download_pretrained_weights(task_id)
+        except SystemExit:
+            emit("error", text="Download refused: the licence number is missing or invalid.")
+            return EXIT_LICENSE
+        except Exception as exc:  # noqa: BLE001
+            emit("error", text=f"Download of task {task_id} failed: {type(exc).__name__}: {exc}")
+            return EXIT_DOWNLOAD
+        if not weights_installed(task_id):
+            emit("error", text=f"Task {task_id} weights were not found after download.")
+            return EXIT_DOWNLOAD
+    emit("done", text="All model weights are installed.")
+    return EXIT_OK
+
+
+def cmd_run(args) -> int:
+    _prepare()
+    from cardiac_cta.segmentation.models import MODELS_BY_ID
+    from cardiac_cta.segmentation.totalseg import availability
+
+    spec = MODELS_BY_ID[args.model]
+    avail = availability(spec)
+    if spec.requires_license and not avail.license_ok:
+        emit("error", text="No TotalSegmentator licence number is configured for this model.")
+        return EXIT_LICENSE
+    if avail.weights_missing:
+        emit("error", text=f"Model weights are not installed (tasks {avail.weights_missing}).")
+        return EXIT_DOWNLOAD
+
+    import torch
+
+    threads = args.threads or max(1, (os.cpu_count() or 2) - 1)
+    torch.set_num_threads(threads)
+    emit("versions", **_versions(), threads=threads)
+
+    from totalsegmentator.python_api import totalsegmentator
+
+    in_path, out_path = Path(args.input), Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    emit("stage", text=f"Running {spec.task} on CPU with {threads} threads")
+    start = time.time()
+    try:
+        totalsegmentator(
+            in_path,
+            out_path,
+            ml=True,
+            task=spec.task,
+            roi_subset=list(spec.roi_subset) if spec.roi_subset else None,
+            device="cpu",
+            nr_thr_resamp=1,
+            nr_thr_saving=1,
+            quiet=False,
+            verbose=False,
+        )
+    except SystemExit as exc:
+        emit("error", text=f"TotalSegmentator stopped (exit {exc.code}); see the log for details.")
+        return EXIT_LICENSE if spec.requires_license else EXIT_FAIL
+    except Exception as exc:  # noqa: BLE001
+        traceback.print_exc()
+        emit("error", text=f"{type(exc).__name__}: {exc}")
+        return EXIT_FAIL
+    if not out_path.exists():
+        emit("error", text="TotalSegmentator finished without writing an output file.")
+        return EXIT_FAIL
+    emit("done", text=f"Inference finished in {time.time() - start:.0f} s", seconds=round(time.time() - start, 1))
+    return EXIT_OK
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="cardiac-cta-worker")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("versions")
+    p = sub.add_parser("set-license")
+    p.add_argument("--key", required=True)
+    p = sub.add_parser("download")
+    p.add_argument("--model", required=True)
+    p = sub.add_parser("run")
+    p.add_argument("--model", required=True)
+    p.add_argument("--input", required=True)
+    p.add_argument("--output", required=True)
+    p.add_argument("--threads", type=int, default=0)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    if sys.stdout is None:  # windowed executable without pipes: keep output somewhere harmless
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    if sys.stderr is None:
+        sys.stderr = sys.stdout
+    try:
+        args = build_parser().parse_args(argv)
+    except SystemExit:
+        return EXIT_ARGS
+    handler = {
+        "versions": cmd_versions,
+        "set-license": cmd_set_license,
+        "download": cmd_download,
+        "run": cmd_run,
+    }[args.command]
+    try:
+        return handler(args)
+    except Exception as exc:  # noqa: BLE001
+        traceback.print_exc()
+        emit("error", text=f"{type(exc).__name__}: {exc}")
+        return EXIT_FAIL
+
+
+if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()
+    sys.exit(main())
