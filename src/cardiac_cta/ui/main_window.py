@@ -703,6 +703,9 @@ class MainWindow(QMainWindow):
 
     def close_study(self) -> None:
         """Save, unload the study (views, masks, 4D panel, cine memory) and go back to the study list."""
+        if not self.series and self.state.volume is None:  # nothing open (e.g. a repeated Ctrl+W)
+            self.show_page("studies")
+            return
         study_uid = self.series[0].study_uid if self.series else None
         if not self.unload_study():
             return

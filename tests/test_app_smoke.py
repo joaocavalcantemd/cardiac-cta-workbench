@@ -54,7 +54,7 @@ def test_window_fits_small_screen(qapp):
     win = MainWindow()
     # 1920 x 1080 at 125 % scaling leaves about 1536 x 816 logical pixels
     # Measured in Qt's offscreen mode: ~960 on Linux, ~1180 on Windows (real Windows window: ~950).
-    assert win.minimumSizeHint().width() <= 1300
+    assert win.minimumSizeHint().width() <= 1400  # Joao: 1536 px logical width
     assert win.minimumSizeHint().height() <= 780
     win.resize(1536, 790)
     win.show()
