@@ -51,7 +51,7 @@ PERIODS = (("All", "all"), ("Today", "today"), ("Last week", "week"), ("Last mon
 STUDY_COLUMNS = ["Patient", "Patient ID", "Sex", "Birth date", "Accession", "Study date", "Description", "Modality",
                  "Series", "Images", "Imported", "Functional series", "4D analysis", "Sessions"]
 BATCH_COLUMNS = ["Study", "Series", "Status", "Phases", "LV EDV", "LV ESV", "LV EF", "RV EDV", "RV ESV", "RV EF",
-                 "LV mass g", "Time"]
+                 "RVol mL", "RF", "LV mass g", "Time"]
 
 
 def _fmt_date(d: str) -> str:
@@ -701,6 +701,7 @@ class BatchRunner(QWidget):
             j["series"], status, f"{j['done']}/{j['n']}" if j["n"] else "",
             f(lv.get("EDV")), f(lv.get("ESV")), f(lv.get("EF"), "{:.1f}%"),
             f(rv.get("EDV")), f(rv.get("ESV")), f(rv.get("EF"), "{:.1f}%"),
+            f((s.get("regurgitation") or {}).get("volume_ml")), f((s.get("regurgitation") or {}).get("fraction_percent"), "{:.0f}%"),
             f(mass), "" if j["seconds"] is None else f"{int(j['seconds']) // 60}:{int(j['seconds']) % 60:02d}",
         ]
 
@@ -731,7 +732,8 @@ class BatchRunner(QWidget):
         for k in ("LV", "RV"):
             fields += [f"{k}_ED_phase", f"{k}_ES_phase", f"{k}_EDV_ml", f"{k}_ESV_ml", f"{k}_SV_ml", f"{k}_EF_percent",
                        f"{k}_adjusted"]
-        fields += ["LV_mass_at_ED_g", "LV_mass_mean_g", "export_folder"]
+        fields += ["regurgitant_volume_ml", "regurgitant_fraction_percent", "regurgitation_formula",
+                   "LV_mass_at_ED_g", "LV_mass_mean_g", "export_folder"]
         with open(out / "batch_summary.csv", "w", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=fields)
             w.writeheader()
@@ -741,6 +743,10 @@ class BatchRunner(QWidget):
                      "phases_done": s.get("n_done"), "phases": s.get("n_phases"),
                      "LV_mass_at_ED_g": (s.get("LV_mass_g") or {}).get("at_ed"),
                      "LV_mass_mean_g": (s.get("LV_mass_g") or {}).get("mean"), "export_folder": j.get("out")}
+                reg = s.get("regurgitation") or {}
+                d.update({"regurgitant_volume_ml": reg.get("volume_ml"),
+                          "regurgitant_fraction_percent": reg.get("fraction_percent"),
+                          "regurgitation_formula": reg.get("formula")})
                 for k in ("LV", "RV"):
                     v = s.get(k) or {}
                     d.update({f"{k}_ED_phase": v.get("ED"), f"{k}_ES_phase": v.get("ES"), f"{k}_EDV_ml": v.get("EDV"),

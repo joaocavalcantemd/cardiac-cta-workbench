@@ -239,6 +239,42 @@ class View3D(QWidget):
         except Exception as exc:  # noqa: BLE001
             log.warning("Volume rendering failed: %s", exc)
 
+    def snapshot(self):
+        """The 3D view as a QImage (read from the OpenGL render window); None when it is not rendered."""
+        if self.vtk_widget is None or not self.vtk_widget.isVisible():
+            return None
+        try:
+            import vtk
+            from vtk.util import numpy_support
+            from PySide6.QtGui import QImage
+
+            rw = self.vtk_widget.GetRenderWindow()
+            rw.Render()
+            f = vtk.vtkWindowToImageFilter()
+            f.SetInput(rw)
+            f.SetInputBufferTypeToRGB()
+            f.ReadFrontBufferOff()
+            f.Update()
+            out = f.GetOutput()
+            w, h, _ = out.GetDimensions()
+            arr = numpy_support.vtk_to_numpy(out.GetPointData().GetScalars()).reshape(h, w, 3)[::-1]
+            arr = np.ascontiguousarray(arr)
+            img = QImage(arr.data, w, h, 3 * w, QImage.Format_RGB888).copy()
+            bar_h = self.height() - self.vtk_widget.height()
+            if bar_h > 0:  # include the toolbar strip so the quadrant keeps its size
+                full = QImage(self.size(), QImage.Format_RGB888)
+                full.fill(0)
+                from PySide6.QtGui import QPainter
+
+                p = QPainter(full)
+                p.drawImage(self.vtk_widget.geometry().topLeft(), img.scaled(self.vtk_widget.size()))
+                p.end()
+                return full
+            return img
+        except Exception as exc:  # noqa: BLE001
+            log.warning("3D snapshot failed: %s", exc)
+            return None
+
     def render_surfaces(self, surfaces: dict | None = None) -> None:
         """Add segmentation surfaces (visible structures follow the overlay toggles).
 

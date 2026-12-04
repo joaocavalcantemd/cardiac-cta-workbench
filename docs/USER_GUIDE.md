@@ -186,7 +186,14 @@ If the phases were segmented before, the cine starts playing straight away; othe
    jumps to that phase; *View selected phase* opens the full phase for review and landmark editing.
 6. LV mass (myocardial volume × 1.05 g/mL) is shown at LV end-diastole and averaged over the analysed phases,
    and per phase in the table (*Mass g*).
-7. **Export 4D results…** writes phase_volumes.csv, ventricular_function.csv, function_4d.xlsx and
+7. **Regurgitant volume** = larger minus smaller ventricular stroke volume, and **regurgitant fraction** =
+   regurgitant volume / larger stroke volume (e.g. LV SV > RV SV in aortic or mitral regurgitation). Shown with
+   EF when coverage is adequate, and exported. Valid only for a single regurgitant lesion without shunt, and it
+   depends on the ED / ES phases chosen for each ventricle.
+8. **Save video…** (viewer toolbar) records the cine as MP4 (H.264) or AVI (Motion-JPEG): choose one view
+   (axial, sagittal, coronal, 3D) or all four together, the speed and the number of cycles.
+9. **Save session** (viewer toolbar and 4D tab) stores the 4D analysis; it is also saved after every change.
+10. **Export…** writes phase_volumes.csv, ventricular_function.csv, function_4d.xlsx and
    fourd_results.json. LV mass is in every file: per phase (*Phase volumes*), and at ED, at ES, mean and
    range (*Function*).
 

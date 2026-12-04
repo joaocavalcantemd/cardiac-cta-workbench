@@ -41,6 +41,16 @@ def test_ed_es_picked_per_ventricle_and_function():
     assert not lv.adjusted
 
 
+def test_regurgitant_volume_and_fraction():
+    fns = {"LV": fourd.VentricleFunction("LV", sv=119.0), "RV": fourd.VentricleFunction("RV", sv=74.0)}
+    r = fourd.regurgitation(fns)
+    assert r["larger"] == "LV" and r["volume_ml"] == 45.0 and r["fraction_percent"] == pytest.approx(37.8, abs=0.1)
+    fns["RV"].sv = 130.0
+    assert fourd.regurgitation(fns)["larger"] == "RV"
+    fns["RV"].sv = None
+    assert fourd.regurgitation(fns) is None
+
+
 def test_user_adjusted_phases_are_used_and_flagged():
     ph = _phases()
     f = fourd.ventricular_function(ph, "LV", ed=0, es=2)
@@ -248,6 +258,18 @@ def test_fourd_panel_runs_all_phases_with_stub_worker(qapp, tmp_path, monkeypatc
     assert not panel.cine_timer.isActive() and panel.play_button.text().endswith("Play")
     panel._curve_clicked(4)  # while the cine is shown, clicking the curve jumps to that frame
     assert panel._cine_pos == 4 and panel.frame_slider.value() == 4
+    # cine video of all four quadrants and of one view, MP4 and AVI
+    import imageio_ffmpeg
+
+    from cardiac_cta.ui.video_export import export_cine_video, grab_quadrants, grab_widget
+
+    widgets = [*win.views.values(), win.view3d]
+    mp4 = tmp_path / "all.mp4"
+    n = export_cine_video(panel, mp4, lambda: grab_quadrants(win.view_grid_host, widgets), 8.0, win, cycles=2)
+    assert n == 12 and imageio_ffmpeg.count_frames_and_secs(str(mp4))[0] == 12
+    avi = tmp_path / "axial.avi"
+    assert export_cine_video(panel, avi, lambda: grab_widget(win.views["axial"]), 8.0, win) >= 6
+    assert avi.stat().st_size > 1000
     # Study panel: a phase of the multiphase series offers "Open as 4D"
     win._scan_done(series)
     assert not win.fourd_dock.isHidden()

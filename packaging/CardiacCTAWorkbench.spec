@@ -26,6 +26,9 @@ for dist in ("TotalSegmentator", "nnunetv2", "torch", "numpy", "SimpleITK", "pyd
     except Exception as exc:  # noqa: BLE001
         print(f"WARNING: no metadata for {dist}: {exc}")
 datas += [(str(ROOT / "packaging" / "resources" / "app.ico"), "cardiac_cta/resources")]
+# Cine video export: imageio-ffmpeg finds its ffmpeg executable in imageio_ffmpeg/binaries
+datas += collect_data_files("imageio_ffmpeg", subdir="binaries")
+hiddenimports += ["imageio_ffmpeg"]
 # torchvision registers its C++ operators (e.g. torchvision::nms) from torchvision/_C at import time; timm imports
 # torchvision, and dynamic_network_architectures imports timm. Keep torchvision's extension and sources together.
 # torchvision >= 0.25 ships the ops as _C_stable.{pyd,so} and loads them with torch.ops.load_library from the

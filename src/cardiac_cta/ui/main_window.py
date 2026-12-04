@@ -311,6 +311,14 @@ class MainWindow(QMainWindow):
         orient.setToolTip("Return to standard axial / coronal / sagittal planes (key O)")
         orient.clicked.connect(lambda: self.state.reset_orientation())
         bar.addWidget(orient)
+        save = QPushButton("Save session")
+        save.setToolTip("Save masks, valve planes, volumes and 4D choices to reopen and edit later (Ctrl+Shift+S)")
+        save.clicked.connect(lambda: self.save_session(edited=True))
+        bar.addWidget(save)
+        video = QPushButton("Save video…")
+        video.setToolTip("Save the 4D cine as MP4 or AVI: one view (axial, sagittal, coronal, 3D) or all four together")
+        video.clicked.connect(self.save_video)
+        bar.addWidget(video)
         for combo, width in ((self.layout_combo, 105), (self.wl_combo, 160)):
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             combo.setFixedWidth(width)
@@ -680,6 +688,11 @@ class MainWindow(QMainWindow):
         dock.raise_()
         self.fourd_dock = dock
 
+    def save_video(self) -> None:
+        from cardiac_cta.ui.video_export import save_video_dialog
+
+        save_video_dialog(self)
+
     # ------------------------------------------------------------------ pages
     def _docks(self) -> list:
         return [self.study_dock, self.seg_dock, self.results_dock, self.fourd_dock]
@@ -780,6 +793,13 @@ class MainWindow(QMainWindow):
 
     def save_session(self, edited: bool = True, quiet: bool = False) -> None:
         """Save the dataset shown (masks, landmarks, volumes) so it can be reopened from the Studies page."""
+        if self.current_fourd_run is None and (self.session.ai is None or self.fourd._cine_shown) and any(
+            p.status == "done" for p in self.fourd.phases
+        ):
+            self.fourd.save_session()
+            self._status("4D session saved (ED / ES choices, corrected phases, results). Reopen it from the Studies page.",
+                         busy=False)
+            return
         if self.session.ai is None:
             if not quiet:
                 QMessageBox.information(self, APPLICATION_NAME, "Nothing to save yet: run the segmentation first.")

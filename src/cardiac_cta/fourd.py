@@ -94,6 +94,7 @@ def function_summary(phases: list[PhaseResult], functions: dict[str, VentricleFu
             "adjusted": f.adjusted,
         }
     out["LV_mass_g"] = lv_mass_summary(phases, functions)
+    out["regurgitation"] = regurgitation(functions)
     return out
 
 
@@ -245,6 +246,31 @@ def summary_rows(phases: list[PhaseResult], functions: dict[str, VentricleFuncti
     return phase_rows, fn_rows
 
 
+REGURG_NOTE = (
+    "Regurgitant volume = larger minus smaller ventricular stroke volume; regurgitant fraction = regurgitant volume / "
+    "larger stroke volume. Valid only for a single regurgitant lesion (e.g. aortic or mitral regurgitation when LV SV "
+    "> RV SV) without intracardiac shunt; not valid with left- and right-sided regurgitation together. Depends on the "
+    "ED / ES phases chosen for each ventricle. Research use only."
+)
+
+
+def regurgitation(functions: dict[str, VentricleFunction]) -> dict | None:
+    """Regurgitant volume and fraction from the difference of LV and RV stroke volumes (None without both SVs)."""
+    lv, rv = functions.get("LV"), functions.get("RV")
+    if lv is None or rv is None or lv.sv is None or rv.sv is None:
+        return None
+    larger, smaller = ("LV", "RV") if lv.sv >= rv.sv else ("RV", "LV")
+    big = max(lv.sv, rv.sv)
+    vol = abs(lv.sv - rv.sv)
+    return {
+        "larger": larger,
+        "smaller": smaller,
+        "volume_ml": round(vol, 1),
+        "fraction_percent": round(100.0 * vol / big, 1) if big > 0 else None,
+        "formula": f"{larger} SV - {smaller} SV; RF = RVol / {larger} SV",
+    }
+
+
 def _mass_at(phases: list[PhaseResult], idx: int | None) -> float | None:
     return None if idx is None else phases[idx].lv_mass_g
 
@@ -286,6 +312,7 @@ def save_fourd(out_dir: Path, phases: list[PhaseResult], functions: dict[str, Ve
         "Volumes: refined chamber masks (AI segmentation limited by auto-proposed annular planes), per phase.",
         "ED / ES: largest / smallest volume per ventricle unless adjusted by the user (see 'selection').",
         "SV = EDV - ESV; EF = SV / EDV. Reported only with adequate cycle coverage." if ok else f"EF not reported: {why}",
+        REGURG_NOTE,
         "LV mass = LV myocardial volume x 1.05 g/mL, per phase (Phase volumes), at ED / ES and averaged (Function).",
         "LA / RA include pulmonary veins / LAA / caval segments unless the auxiliary model was used.",
         "Research use only; not validated for clinical decisions.",
@@ -298,6 +325,8 @@ def save_fourd(out_dir: Path, phases: list[PhaseResult], functions: dict[str, Ve
         "coverage_ok": ok,
         "coverage_note": why,
         "lv_mass_g": lv_mass_summary(phases, functions),
+        "regurgitation": regurgitation(functions) if ok else None,
+        "regurgitation_note": REGURG_NOTE,
         "phases": [asdict(p) for p in phases],
         "function": {k: {**asdict(f), "adjusted": f.adjusted} for k, f in functions.items()},
     }

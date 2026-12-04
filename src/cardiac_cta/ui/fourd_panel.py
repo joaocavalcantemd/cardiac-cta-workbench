@@ -250,6 +250,7 @@ class FourDPanel(QWidget):
         self.function_label = QLabel("")
         self.function_label.setWordWrap(True)
         self.function_label.setTextFormat(Qt.RichText)
+        self.function_label.setToolTip(fourd.REGURG_NOTE)
         lay.addWidget(self.function_label)
 
         form2 = QFormLayout()
@@ -296,7 +297,14 @@ class FourDPanel(QWidget):
         view.clicked.connect(lambda: self.view_phase(self.table.currentRow()))
         export = QPushButton("Export 4D results…")
         export.clicked.connect(self.export)
+        save = QPushButton("Save session")
+        save.setToolTip("Save this 4D analysis (ED / ES choices, corrected phases, results); it is also saved "
+                        "automatically after each change")
+        save.clicked.connect(lambda: (self.save_session(), self.host._status("4D session saved.", busy=False)))
+        view.setText("View phase")
+        export.setText("Export…")
         row.addWidget(view)
+        row.addWidget(save)
         row.addWidget(export)
         lay.addLayout(row)
 
@@ -597,6 +605,12 @@ class FourDPanel(QWidget):
                 lines.append(
                     f"<b>{k}</b>: EDV {f.edv:.0f} mL · ESV {f.esv:.0f} mL · SV {f.sv:.0f} mL · <b>EF {f.ef:.0f}%</b>{adj}"
                 )
+        reg = fourd.regurgitation(self.functions) if ok else None
+        if reg is not None and reg["fraction_percent"] is not None:
+            lines.append(
+                f"<b>Regurgitant volume</b> {reg['volume_ml']:.0f} mL ({reg['larger']} SV − {reg['smaller']} SV) · "
+                f"<b>RF {reg['fraction_percent']:.0f}%</b> (RVol / {reg['larger']} SV)"
+            )
         mass = fourd.lv_mass_summary(self.phases, self.functions)
         if mass["at_ed"] is not None:
             lines.append(f"<b>LV mass</b> {mass['at_ed']:.0f} g at LV ED · mean {mass['mean']:.0f} g over {mass['n']} phases")
@@ -672,10 +686,14 @@ class FourDPanel(QWidget):
         if self.cine_timer.isActive():
             self.stop_cine()
             return
+        self.ensure_cine(self._start_playing)
+
+    def ensure_cine(self, then) -> None:
+        """Prepare the cine if needed (reading every segmented phase), then call ``then()``."""
         items = self._cine_items()
         key = (self.series_combo.currentData(), tuple(str(it[3]) for it in items))
         if self.cine is not None and key == self._cine_key:
-            self._start_playing()
+            then()
             return
         if self.host.worker is not None and self.host.worker.is_running():
             QMessageBox.warning(self, "4D", "Wait for the running segmentation to finish first.")
@@ -709,7 +727,7 @@ class FourDPanel(QWidget):
             self.frame_slider.setEnabled(True)
             self._cine_pos = 0
             self._refresh()
-            self._start_playing()
+            then()
 
         def failed(msg: str):
             self._cine_loading = False
