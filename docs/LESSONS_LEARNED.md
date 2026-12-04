@@ -29,6 +29,10 @@ Read each request literally, and check the wording when a control is described.
 - **Close study.** The first version was a "Close" button. He wanted a **big ✕ at the top right**, like a window close.
 - **Save session.** It was in the menu only, and he did not find it. It now has a visible **Save** toolbar button and a button in the 4D tab. Lesson: make every major action a visible button.
 - **4D tab.** The Results tab was in front. The 4D tab must be in front and centre, with the Results tab hidden.
+- **Functional series tab** (2026-12-04). The first version listed every functional series in the database. He meant the **selected study's** series only.
+  - Tab order: Series → Functional series → Sessions.
+  - Batch is not a per-study tab. It is now a queue panel for all studies, shown on demand.
+  - Lesson: tabs under a selected row describe that row only.
 - **Study list.** It listed MRI studies. It must show **CT only**, and studies can be removed.
 - **Regurgitation formula.** Regurgitant volume = |LV SV − RV SV|. Regurgitant fraction = RVol / the larger SV. Only shown with cycle coverage.
 

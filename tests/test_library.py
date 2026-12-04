@@ -266,13 +266,17 @@ def test_functional_tab_and_live_viewer_progress(qapp, tmp_path):
     page = win.studies
     assert "Sessions" not in STUDY_COLUMNS  # sessions are a tab only
     assert [page.tabs.tabText(i).split(" (")[0] for i in range(page.tabs.count())] == \
-        ["Series", "Sessions", "Functional series", "Batch"]
+        ["Series", "Functional series", "Sessions"]  # batch is not a per-study tab
+    assert page.batch_box.isHidden()
     lib = Library()
     catalogue(_studies(tmp_path), lib)
     page.library = lib
     page.refresh()
     entry = next(e for e in page.entries if e.multiphase)
-    assert page.func_table.rowCount() == sum(len(e.multiphase) for e in page.entries) == 1
+    page.select_study(next(e for e in page.entries if not e.multiphase).study_uid)
+    assert page.func_table.rowCount() == 0  # only the selected study's functional series
+    page.select_study(entry.study_uid)
+    assert page.func_table.rowCount() == len(entry.multiphase) == 1
     col = FUNC_COLUMNS.index("4D analysis")
     assert page.func_table.item(0, col).text() == "not analysed"
     row = page.entries.index(entry)

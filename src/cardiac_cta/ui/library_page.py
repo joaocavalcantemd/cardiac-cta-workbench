@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QFileDialog,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -52,8 +53,8 @@ THUMB = 150
 PERIODS = (("All", "all"), ("Today", "today"), ("Last week", "week"), ("Last month", "month"), ("Last year", "year"))
 STUDY_COLUMNS = ["Patient", "Patient ID", "Sex", "Birth date", "Accession", "Study date", "Description", "Modality",
                  "Series", "Images", "Imported", "Functional series", "4D analysis"]
-FUNC_COLUMNS = ["Study", "Study date", "Description", "Functional series", "Phases", "% R-R", "4D analysis", "LV EF",
-                "RV EF", "RVol mL", "RF %", "LV mass g"]
+FUNC_COLUMNS = ["Functional series", "Phases", "% R-R", "4D analysis", "LV EF", "RV EF", "RVol mL", "RF %",
+                "LV mass g"]
 BATCH_COLUMNS = ["Study", "Series", "Status", "Phases", "LV EDV", "LV ESV", "LV EF", "RV EDV", "RV ESV", "RV EF",
                  "RVol mL", "RF", "LV mass g", "Time"]
 
@@ -178,6 +179,11 @@ class StudiesPage(QWidget):
                       "are not touched; importing the folder again brings a study back.")
         rm.clicked.connect(self.remove_selected)
         top.addWidget(rm)
+        self.queue_button = QPushButton("Batch queue")
+        self.queue_button.setCheckable(True)
+        self.queue_button.setToolTip("Show or hide the batch queue (pause, cancel, reorder, time left)")
+        self.queue_button.toggled.connect(lambda on: self.batch_box.setVisible(on))
+        top.addWidget(self.queue_button)
         lay.addLayout(top)
 
         filt = QHBoxLayout()
@@ -246,19 +252,6 @@ class StudiesPage(QWidget):
         self.thumbs.setGridSize(QSize(THUMB + 30, THUMB + 46))
         self.thumbs.itemDoubleClicked.connect(self._thumb_opened)
         self.tabs.addTab(self.thumbs, "Series")
-        # Saved sessions
-        w = QWidget()
-        sl = QVBoxLayout(w)
-        self.sessions = QListWidget()
-        self.sessions.itemDoubleClicked.connect(lambda _i: self.open_session())
-        sl.addWidget(self.sessions)
-        row = QHBoxLayout()
-        b = QPushButton("Open session")
-        b.clicked.connect(self.open_session)
-        row.addWidget(b)
-        row.addStretch(1)
-        sl.addLayout(row)
-        self.tabs.addTab(w, "Sessions")
         # Functional series (multiphase) of the listed studies, with their 4D progress
         self.func_table = QTableWidget(0, len(FUNC_COLUMNS))
         self.func_table.setHorizontalHeaderLabels(FUNC_COLUMNS)
@@ -274,9 +267,27 @@ class StudiesPage(QWidget):
         self.func_table.cellDoubleClicked.connect(lambda r, _c: self._open_functional(r))
         self._func_rows: list = []
         self.tabs.addTab(self.func_table, "Functional series")
-        # Batch
-        self.tabs.addTab(self.batch, "Batch")
+        # Saved sessions
+        w = QWidget()
+        sl = QVBoxLayout(w)
+        self.sessions = QListWidget()
+        self.sessions.itemDoubleClicked.connect(lambda _i: self.open_session())
+        sl.addWidget(self.sessions)
+        row = QHBoxLayout()
+        b = QPushButton("Open session")
+        b.clicked.connect(self.open_session)
+        row.addWidget(b)
+        row.addStretch(1)
+        sl.addLayout(row)
+        self.tabs.addTab(w, "Sessions")
         split.addWidget(self.tabs)
+        # Batch queue: one for all studies, so it is not a per-study tab; shown while a batch exists or on request
+        self.batch_box = QGroupBox("Batch queue (all studies)")
+        bl = QVBoxLayout(self.batch_box)
+        bl.setContentsMargins(4, 4, 4, 4)
+        bl.addWidget(self.batch)
+        self.batch_box.setVisible(False)
+        split.addWidget(self.batch_box)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
         lay.addWidget(split, 1)
@@ -343,16 +354,15 @@ class StudiesPage(QWidget):
 
     # ------------------------------------------------------------------ functional series tab
     def _fill_functional(self) -> None:
-        """Every functional (multiphase) series of the studies listed above, with its 4D progress and results."""
+        """The functional (multiphase) series of the selected study, with their 4D progress and results."""
         rows = []
-        for e in self.entries:
+        for e in self.selected_entries()[:1]:
             status = {st.series_uid: st for st in fourd_status(e)}
             for m in e.multiphase:
                 rows.append((e, m, status.get(m.series_uid)))
         self._func_rows = rows
         t = self.func_table
         t.setRowCount(len(rows))
-        show = self.show_ids.isChecked()
         for r, (e, m, st) in enumerate(rows):
             sm = (st.summary if st else {}) or {}
             lv, rv = sm.get("LV") or {}, sm.get("RV") or {}
@@ -362,16 +372,16 @@ class StudiesPage(QWidget):
             def f(v, fmt="{:.0f}"):
                 return "" if v is None else fmt.format(v)
 
-            vals = [e.patient_name.replace("^", ", ") if show else e.pseudonym(), _fmt_date(e.study_date),
-                    e.study_description, f"#{m.number} {m.description}", str(m.n_phases), m.phase_range, "",
+            vals = [f"#{m.number} {m.description}", str(m.n_phases), m.phase_range, "",
                     f(lv.get("EF")), f(rv.get("EF")), f(reg.get("volume_ml"), "{:.1f}"),
                     f(reg.get("fraction_percent")), f(mass)]
             for c, v in enumerate(vals):
                 item = QTableWidgetItem(v)
-                if c >= 4 and c != 6:
+                if c >= 1 and c != FUNC_COLUMNS.index("4D analysis"):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 t.setItem(r, c, item)
             self._set_func_progress(r)
+        self.tabs.setTabText(self.tabs.indexOf(self.func_table), f"Functional series ({len(rows)})")
 
     def _set_func_progress(self, r: int) -> None:
         e, m, _ = self._func_rows[r]
@@ -464,6 +474,7 @@ class StudiesPage(QWidget):
             return
         e = self.entries[rows[0]]
         self._fill_sessions(e)
+        self._fill_functional()
         self._load_thumbnails(e)
 
     def add_scan(self, series: list, source: Path) -> None:
@@ -557,7 +568,7 @@ class StudiesPage(QWidget):
             it = QListWidgetItem(text)
             it.setData(Qt.UserRole, rec)
             self.sessions.addItem(it)
-        self.tabs.setTabText(1, f"Sessions ({self.sessions.count()})")
+        self.tabs.setTabText(self.tabs.indexOf(self.sessions.parentWidget()), f"Sessions ({self.sessions.count()})")
 
     def open_session(self) -> None:
         it = self.sessions.currentItem() or (self.sessions.item(0) if self.sessions.count() else None)
@@ -637,7 +648,7 @@ class StudiesPage(QWidget):
         if not entries:
             return
         self.batch.add(entries)
-        self.tabs.setCurrentWidget(self.batch)
+        self.queue_button.setChecked(True)
 
 
 def _bold() -> QFont:
@@ -991,7 +1002,8 @@ class BatchRunner(QWidget):
                 self.table.setItem(r, c, item)
         self._update_queue_label()
         n_done = sum(j["status"] in ("done", "partial") for j in self.jobs)
-        self.page.tabs.setTabText(self.page.tabs.indexOf(self), f"Batch ({n_done}/{len(self.jobs)})" if self.jobs else "Batch")
+        if hasattr(self.page, "queue_button"):
+            self.page.queue_button.setText(f"Batch queue ({n_done}/{len(self.jobs)})" if self.jobs else "Batch queue")
 
     def _write_summary(self) -> None:
         rows = [j for j in self.jobs if j["summary"]]
