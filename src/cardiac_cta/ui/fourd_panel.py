@@ -7,7 +7,6 @@ resumes where it stopped). Only one phase's images are held in memory at a time.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import time
 from pathlib import Path
@@ -36,7 +35,6 @@ from cardiac_cta import fourd
 from cardiac_cta.dicom.loader import load_series
 from cardiac_cta.labels import BY_KEY
 from cardiac_cta.logging_config import get_logger
-from cardiac_cta.paths import runs_dir
 from cardiac_cta.segmentation import totalseg
 from cardiac_cta.segmentation.models import HEARTCHAMBERS_HIGHRES
 from cardiac_cta.ui.tasks import Task, WorkerProcess
@@ -273,8 +271,7 @@ class FourDPanel(QWidget):
         if uid is None or self.is_running():
             return
         self.infos = self.groups[uid]
-        tag = hashlib.sha256(f"4d|{self.infos[0].study_uid}|{uid}".encode()).hexdigest()[:10]
-        self.out_dir = runs_dir() / f"4D_{tag}"
+        self.out_dir = fourd.run_folder(self.infos[0].study_uid, uid)
         self.phases = []
         for info in self.infos:
             pr = fourd.PhaseResult(label=info.phase_label, percent=fourd.phase_percent(info.phase_label))
@@ -289,8 +286,7 @@ class FourDPanel(QWidget):
         self._refresh()
 
     def _phase_dir(self, pr: fourd.PhaseResult, idx: int) -> Path:
-        name = f"phase_{pr.percent:05.1f}" if pr.percent is not None else f"phase_{idx:03d}"
-        return self.out_dir / name.replace(".", "_")
+        return fourd.phase_dir(self.out_dir, pr.percent, idx)
 
     # ------------------------------------------------------------------ running
     def is_running(self) -> bool:

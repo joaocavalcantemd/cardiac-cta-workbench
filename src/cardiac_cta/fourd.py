@@ -35,6 +35,22 @@ MIN_SPAN_PERCENT = 60.0  # analysed phases must spread over at least this much o
 DEFAULT_STEP_PERCENT = 10.0
 
 
+def run_folder(study_uid: str, series_uid: str) -> Path:
+    """Where the per-phase results of one multiphase series live (shared by the app and the CLI, so either can
+    resume or display the other's work). The name is a non-reversible hash of the UIDs."""
+    import hashlib
+
+    from cardiac_cta.paths import runs_dir
+
+    tag = hashlib.sha256(f"4d|{study_uid}|{series_uid}".encode()).hexdigest()[:10]
+    return runs_dir() / f"4D_{tag}"
+
+
+def phase_dir(base: Path, percent: float | None, idx: int) -> Path:
+    name = f"phase_{percent:05.1f}" if percent is not None else f"phase_{idx:03d}"
+    return Path(base) / name.replace(".", "_")
+
+
 def phase_percent(label: str | None) -> float | None:
     m = re.search(r"(\d+(?:\.\d+)?)\s*%", label or "")
     return float(m.group(1)) if m else None

@@ -160,15 +160,19 @@ def run_all_phases(args, series) -> int:
     spec = MODELS_BY_ID[args.model]
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    # Per-phase work goes to the shared run folder, so the app's 4D tab shows (and can extend) this run.
+    base = fourd.run_folder(group[0].study_uid, group[0].series_uid)
+    base.mkdir(parents=True, exist_ok=True)
+    print(f"Per-phase results: {base}")
     results: list = []
-    for info in group:
+    for idx, info in enumerate(group):
         pct = fourd.phase_percent(info.phase_label)
         pr = fourd.PhaseResult(label=info.phase_label, percent=pct)
         results.append(pr)
         if wanted is not None and pct not in wanted:
             pr.status = "skipped"
             continue
-        pdir = out / f"phase_{(pct if pct is not None else len(results)):05.1f}".replace(".", "_")
+        pdir = fourd.phase_dir(base, pct, idx)
         pdir.mkdir(exist_ok=True)
         cached = pdir / "phase_result.json"
         if cached.exists():
