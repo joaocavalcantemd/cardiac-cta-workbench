@@ -282,10 +282,11 @@ class FourDPanel(QWidget):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(QHeaderView.Stretch)
-        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        hh.setMinimumSectionSize(30)
+        # Numbers always fit (3-4 digits); the ED/ES marks column takes what is left and elides (full text in tooltip).
+        hh.setSectionResizeMode(QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.Stretch)
+        hh.setMinimumSectionSize(24)
+        self.table.setTextElideMode(Qt.ElideRight)
         self.table.cellDoubleClicked.connect(lambda r, _c: self.view_phase(r))
         self.table.setMinimumHeight(170)
         self.table.setToolTip('Volumes in mL; Mass = LV mass in g (myocardial volume x 1.05 g/mL)')
@@ -619,6 +620,8 @@ class FourDPanel(QWidget):
             vals.append("" if p.lv_mass_g is None else f"{p.lv_mass_g:.0f}")
             for c, v in enumerate(vals):
                 item = QTableWidgetItem(v)
+                if c == 1 and v:
+                    item.setToolTip(v)
                 if c >= 2:
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if 2 <= c < 2 + len(fourd.VOLUME_KEYS):
