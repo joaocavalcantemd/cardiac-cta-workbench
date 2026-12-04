@@ -102,7 +102,40 @@ Read each request literally, and check the wording when a control is described.
 | Catalogue of the test folder | 4 studies in 321 s |
 | Video, all four views | 1142×844, 60 frames |
 
-## 6. Known open items and ideas for future versions
+## 6. From validation on the user's laptop (merged from the on-device notes)
+
+**Test machine.** Windows 11, i7-11800H (8 cores / 16 threads), 24 GB RAM, RTX 3050 Ti Laptop (4 GB), 1920×1080 at
+125% (1536×816 logical). Python 3.12.5, TotalSegmentator 2.18, nnU-Net v2 2.8.1, PySide6 6.12, VTK 9.3, torch 2.15
+(cu132, `.venv-gpu`).
+
+**Performance.**
+- The GPU is about 2.3× faster than the CPU.
+- 20-phase TAVR study with `heartchambers_highres`: about 50 s per phase, about 16.5 min in all.
+- Opening a saved 4D analysis (20 phases, cine and surfaces) takes 30–55 s, with nothing re-segmented.
+- A batch on an already analysed study takes 3 s, because the cache is reused.
+- Catalogue of a drive folder with 4 studies (about 32,000 files): about 5.5 min.
+- Cine memory: 580 MB cropped, 716 MB uncropped (256×256×182 × 20 phases).
+- 4 GB of VRAM fits one segmentation at a time: one queue, never parallel.
+
+**Extra bugs seen there.**
+- **The scanner crashed on a multiphase block containing a phase with only 1 image.** It is now guarded.
+  - Lesson: test the scanner on messy exports (scouts, single images, SR/OT objects).
+- **The 3D video showed only the toolbar on grey.** `grab()` cannot see OpenGL. Use the VTK snapshot, and refuse blank frames instead of failing silently.
+- **The 4D table showed "2…" for volumes of 100 mL or more.** Size number columns for the largest realistic value (a dilated LV is over 300 mL).
+- **The dev launcher missed a new dependency.** It reinstalled only when its own pull changed requirements. It now uses a content hash.
+- **The minimum window width crept up** (1489 → 1303 → 1377 → 1337 px) as toolbar buttons were added.
+  - Keep a width budget for the toolbar, prefer icons with tooltips, and run the small-screen test before pushing.
+  - Now within the limit of 1400.
+- **Ctrl+W did not re-select the study row.** Fixed (0dd56a2). Lesson: test every entry point (button, menu, shortcut).
+
+**Process lessons.**
+- Validate on real, messy, de-identified studies early. Synthetic phantoms missed the scanner crash, the cine crash, the video scaling and the column widths.
+- Enable `faulthandler` (or a crash handler writing to `workbench.log`) in the shipped app. The cine crash left no trace in the log.
+- Back up a run folder before any test that edits it, then restore it and compare by hash.
+- Screenshots: capture only the app window, never the full screen, with identifiers hidden.
+- Don't run tests that write the shared files (`library.json`, run folders) while the user's own instance is using them.
+
+## 7. Known open items and ideas for future versions
 
 - **About 0.6–0.8 GB of memory remains after several open/close cycles.** Profile VTK actors and the cine caches.
 - **Pause/resume of a GPU batch has only been tested with the fake worker.** Confirm on the laptop that killing the process frees VRAM.
@@ -111,4 +144,13 @@ Read each request literally, and check the wording when a control is described.
   - per-phase QC flags (for example, a volume jump between neighbouring phases);
   - a nightly batch;
   - export of the provisional versus final EF difference.
+- **The 4D phase table shows only about 2 rows at 1536×816 logical.** Give it more height or make the panel resizable.
+- **Optional read-only "compare" view** for a second study, instead of several editable tabs (RAM and GPU limits).
+- **Add a memory regression test** (open → close × N).
+- **Turn on `faulthandler`** in the shipped app.
 - **Keep the user guide and this file in step with every feature change.**
+
+## 8. Change log of user-facing tweaks
+
+- 2026-12-04: progress bar labels on the study list are 14 pt, bold, black (study rows 34 px tall), on a light track, with brighter
+  spectrum colours so black text reads at any %. Series that were never analysed no longer add "; –" to the label.

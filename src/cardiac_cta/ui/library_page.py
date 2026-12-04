@@ -91,9 +91,13 @@ def make_thumbnail(path: str, badge: str = "") -> QImage | None:
 
 
 def progress_color(fraction: float) -> QColor:
-    """Spectrum for 0-100 %: red, orange, amber, yellow-green, green (readable on the dark theme)."""
+    """Spectrum for 0-100 %: red, orange, amber, yellow-green, green (bright, so the black label reads)."""
     f = max(0.0, min(1.0, fraction))
-    return QColor.fromHsvF(f * 0.33, 0.78, 0.80)
+    return QColor.fromHsvF(f * 0.33, 0.70, 0.95)  # bright enough for black text
+
+
+BAR_FONT_PT = 14  # Joao: size 14 pt, bold, black
+BAR_ROW_PX = 34  # study rows tall enough for it
 
 
 class ProgressDelegate(QStyledItemDelegate):
@@ -109,7 +113,7 @@ class ProgressDelegate(QStyledItemDelegate):
         if option.state & QStyle.StateFlag.State_Selected:
             painter.fillRect(option.rect, option.palette.highlight())
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(40, 44, 52))
+        painter.setBrush(QColor(205, 210, 218))  # light track, so black text reads at any %
         painter.drawRoundedRect(r, 4, 4)
         if pct > 0:
             fill = r.adjusted(0, 0, -int(r.width() * (1 - pct / 100.0)), 0)
@@ -119,9 +123,11 @@ class ProgressDelegate(QStyledItemDelegate):
         extra = index.data(Qt.DisplayRole) or ""
         if extra and extra != "–":
             text += f" · {extra}"
-        painter.setPen(QColor(0, 0, 0, 160))
-        painter.drawText(r.adjusted(7, 1, 0, 1), Qt.AlignVCenter | Qt.AlignLeft, text)
-        painter.setPen(QColor(255, 255, 255))
+        font = painter.font()
+        font.setPointSize(BAR_FONT_PT)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor(0, 0, 0))
         painter.drawText(r.adjusted(6, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, text)
         painter.restore()
 
@@ -211,6 +217,7 @@ class StudiesPage(QWidget):
         hh.setSectionResizeMode(STUDY_COLUMNS.index("4D analysis"), QHeaderView.Stretch)
         self.table.setWordWrap(False)
         self.table.setItemDelegateForColumn(STUDY_COLUMNS.index("4D analysis"), ProgressDelegate(self.table))
+        self.table.verticalHeader().setDefaultSectionSize(BAR_ROW_PX)
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.cellDoubleClicked.connect(lambda r, _c: self.open_row(r))
         self.table.setContextMenuPolicy(Qt.ActionsContextMenu)
@@ -335,7 +342,7 @@ class StudiesPage(QWidget):
             word = {"queued": "queued", "running": "segmenting", "paused": "paused"}[job["status"]]
             ef = ((job["summary"] or {}).get("LV") or {}).get("EF")
             return word + (f" · LV EF {ef:.0f}% (provisional)" if ef is not None and job["status"] == "running" else "")
-        return "; ".join(s.text() for s in status)
+        return "; ".join(t for t in (s.text() for s in status) if t != "–") or "–"
 
     def update_progress(self, study_uid: str) -> None:
         """Live update of one row's progress bar (called by the batch on every phase)."""
