@@ -639,8 +639,7 @@ class MainWindow(QMainWindow):
         dock.setWidget(scroll)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
         # 4D is the first tab on the right and raised by default; per-structure Results are hidden (View menu).
-        self.tabifyDockWidget(dock, self.seg_dock)
-        self.tabifyDockWidget(self.seg_dock, self.results_dock)
+        self.tabifyDockWidget(self.seg_dock, dock)
         self.results_dock.hide()
         dock.raise_()
         self.fourd_dock = dock

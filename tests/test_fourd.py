@@ -220,6 +220,7 @@ def test_fourd_panel_runs_all_phases_with_stub_worker(qapp, tmp_path, monkeypatc
     state = win.state
     assert state.grid is panel.cine.grid and state.labels is not None
     assert state.labels.shape == state.volume.shape
+    assert state.label_at_cursor() == 1  # the cine opens with the crosshair in the LV, not at the volume edge
     cursor = np.array(state.cursor_lps)
     state.set_zoom(2.0)
     lv_voxels = []
@@ -229,8 +230,11 @@ def test_fourd_panel_runs_all_phases_with_stub_worker(qapp, tmp_path, monkeypatc
         lv_voxels.append(int(np.count_nonzero(state.labels == 1)))
         assert np.allclose(state.cursor_lps, cursor) and state.zoom == 2.0
     assert lv_voxels[0] > lv_voxels[3]  # the LV shrinks towards ES in the stand-in worker
+    import time as _time
+
+    panel._play_t0, panel._play_pos0 = _time.monotonic() - 2.5 / panel.fps_spin.value(), 5
     panel._cine_tick()
-    assert panel._cine_pos == 0  # wraps around after the last phase
+    assert panel._cine_pos == 1  # follows the clock (skips frames when drawing is slow) and wraps around
     panel.toggle_play()  # pause
     assert not panel.cine_timer.isActive() and panel.play_button.text().endswith("Play")
     panel._curve_clicked(4)  # while the cine is shown, clicking the curve jumps to that frame
@@ -238,6 +242,7 @@ def test_fourd_panel_runs_all_phases_with_stub_worker(qapp, tmp_path, monkeypatc
     # Study panel: a phase of the multiphase series offers "Open as 4D"
     win._scan_done(series)
     assert not win.fourd_dock.isHidden()
+    assert win.seg_dock in win.tabifiedDockWidgets(win.fourd_dock)  # tabs sharing the right column, not split
     assert win.results_dock.isHidden()  # per-structure Results are hidden by default (View menu)
     win.series_table.selectRow(2)
     assert win.open4d_button.isVisibleTo(win) and "6 phases" in win.open4d_button.text()

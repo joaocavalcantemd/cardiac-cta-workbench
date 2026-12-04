@@ -52,6 +52,16 @@ def heart_box(labels_kji: np.ndarray, spacing, margin_mm: float = CROP_MARGIN_MM
     return tuple(out)  # type: ignore[return-value]
 
 
+def heart_centre(labels_kji: np.ndarray, code: int) -> tuple[int, int, int] | None:
+    """(i, j, k) voxel at the centre of ``code`` (e.g. the LV), else of all labels; None when nothing is labelled."""
+    for mask in (labels_kji == code, labels_kji > 0):
+        nz = np.argwhere(mask)
+        if nz.size:
+            k, j, i = np.rint(nz.mean(axis=0)).astype(int)
+            return int(i), int(j), int(k)
+    return None
+
+
 def _labels_for(run_dir: Path) -> sitk.Image:
     path = run_dir / REFINED_FILE
     if not path.exists():

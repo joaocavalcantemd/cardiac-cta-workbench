@@ -178,53 +178,26 @@ class FourDPanel(QWidget):
         self.cine: cine_mod.Cine | None = None
         self._cine_key: tuple | None = None
         self._cine_pos = 0
+        self._play_t0, self._play_pos0 = 0.0, 0
         self._cine_shown = False  # the viewer currently shows cine frames
         self._cine_loading = False
         self.cine_timer = QTimer(self)
         self.cine_timer.timeout.connect(self._cine_tick)
 
         lay = QVBoxLayout(self)
-        info = QLabel(
-            "<small>Segments every phase of a multiphase series with the chamber model, limits each mask with the "
+        about = (
+            "Segments every phase of a multiphase series with the chamber model, limits each mask with the "
             "auto-proposed valve planes, and plots the volumes over the cardiac cycle. ED and ES are proposed per "
             "ventricle (largest / smallest volume) and can be changed. EF is shown only with adequate cycle "
-            "coverage.</small>"
+            "coverage."
         )
-        info.setWordWrap(True)
-        lay.addWidget(info)
         form = QFormLayout()
         self.series_combo = QComboBox()
         self.series_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.series_combo.setMinimumContentsLength(14)
         self.series_combo.currentIndexChanged.connect(self._series_changed)
         form.addRow("Series:", self.series_combo)
-        self.selection_combo = QComboBox()
-        self.selection_combo.addItem("Every 10 % (faster)", "step10")
-        self.selection_combo.addItem("All phases", "all")
-        self.selection_combo.addItem("Add neighbours of ED / ES", "extremes")
-        form.addRow("Phases:", self.selection_combo)
         lay.addLayout(form)
-        row = QHBoxLayout()
-        self.run_button = QPushButton("Segment phases")
-        self.run_button.setStyleSheet("font-weight:bold")
-        self.run_button.clicked.connect(self.start)
-        self.cancel_button = QPushButton("Stop")
-        self.cancel_button.setEnabled(False)
-        self.cancel_button.clicked.connect(self.stop)
-        row.addWidget(self.run_button)
-        row.addWidget(self.cancel_button)
-        lay.addLayout(row)
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 100)
-        lay.addWidget(self.progress)
-        self.status = QLabel("Scan a study with a multiphase series to begin.")
-        self.status.setWordWrap(True)
-        lay.addWidget(self.status)
-
-        self.curve = VolumeCurve()
-        self.curve.phaseClicked.connect(self._curve_clicked)
-        lay.addWidget(self.curve, 2)
-
         # Cine: play the segmented phases through the cardiac cycle in the MPR and 3D views.
         row = QHBoxLayout()
         self.play_button = QPushButton("▶ Play")
@@ -241,7 +214,7 @@ class FourDPanel(QWidget):
         self.fps_spin.setValue(8)
         self.fps_spin.setSuffix(" fps")
         self.fps_spin.setToolTip("Cine speed (phases per second)")
-        self.fps_spin.valueChanged.connect(lambda v: self.cine_timer.setInterval(int(1000 / v)))
+        self.fps_spin.valueChanged.connect(self._fps_changed)
         row.addWidget(self.play_button)
         row.addWidget(self.frame_slider, 1)
         row.addWidget(self.fps_spin)
@@ -249,6 +222,12 @@ class FourDPanel(QWidget):
         self.cine_label = QLabel("")
         self.cine_label.setStyleSheet("color:#9aa3ad")
         lay.addWidget(self.cine_label)
+
+        self.curve = VolumeCurve()
+        self.curve.phaseClicked.connect(self._curve_clicked)
+        self.curve.setToolTip(about)
+        self.curve.setMinimumHeight(190)
+        lay.addWidget(self.curve, 3)
 
         sel = QFormLayout()
         self.ed_es: dict[str, tuple[QComboBox, QComboBox]] = {}
@@ -271,6 +250,30 @@ class FourDPanel(QWidget):
         self.function_label.setWordWrap(True)
         self.function_label.setTextFormat(Qt.RichText)
         lay.addWidget(self.function_label)
+
+        form2 = QFormLayout()
+        self.selection_combo = QComboBox()
+        self.selection_combo.addItem("All phases", "all")
+        self.selection_combo.addItem("Every 10 % (faster)", "step10")
+        self.selection_combo.addItem("Add neighbours of ED / ES", "extremes")
+        form2.addRow("Phases:", self.selection_combo)
+        lay.addLayout(form2)
+        row = QHBoxLayout()
+        self.run_button = QPushButton("Segment phases")
+        self.run_button.setStyleSheet("font-weight:bold")
+        self.run_button.clicked.connect(self.start)
+        self.cancel_button = QPushButton("Stop")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.stop)
+        row.addWidget(self.run_button)
+        row.addWidget(self.cancel_button)
+        lay.addLayout(row)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        lay.addWidget(self.progress)
+        self.status = QLabel("Scan a study with a multiphase series to begin.")
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
 
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(["Phase", "ED/ES", "LV", "RV", "LA", "RA", "MYO"])
@@ -650,8 +653,15 @@ class FourDPanel(QWidget):
 
     def _start_playing(self) -> None:
         self.show_cine_frame(self._cine_pos)
-        self.cine_timer.start(int(1000 / self.fps_spin.value()))
+        self._play_t0, self._play_pos0 = time.monotonic(), self._cine_pos
+        # Ticks follow the wall clock: if drawing is slower than the chosen speed, frames are skipped instead of
+        # the cine slowing down; ticks never queue up.
+        self.cine_timer.start(max(15, int(1000 / self.fps_spin.value()) // 2))
         self.play_button.setText("❚❚ Pause")
+
+    def _fps_changed(self, _v: int) -> None:
+        if self.cine_timer.isActive():
+            self._start_playing()
 
     def stop_cine(self) -> None:
         self.cine_timer.stop()
@@ -666,7 +676,10 @@ class FourDPanel(QWidget):
         if self.cine is None or not self.cine.frames:
             self.stop_cine()
             return
-        self.show_cine_frame((self._cine_pos + 1) % len(self.cine.frames))
+        n = len(self.cine.frames)
+        pos = (self._play_pos0 + int((time.monotonic() - self._play_t0) * self.fps_spin.value())) % n
+        if pos != self._cine_pos:
+            self.show_cine_frame(pos)
 
     def _slider_moved(self, pos: int) -> None:
         if self.cine is not None:
@@ -680,6 +693,11 @@ class FourDPanel(QWidget):
         state = self.host.state
         new_grid = state.grid is not self.cine.grid
         state.show_frame(f.ct, f.labels, self.cine.grid)
+        if new_grid:
+            # Open the cine on the heart: crosshair at the LV centre (else the centre of all chambers).
+            centre = cine_mod.heart_centre(f.labels, BY_KEY["LV"].code)
+            if centre is not None:
+                state.set_cursor_lps(self.cine.grid.index_to_lps(centre))
         self._cine_shown = True
         self._cine_pos = pos
         if f.surfaces:
