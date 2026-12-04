@@ -289,5 +289,11 @@ def test_fourd_panel_runs_all_phases_with_stub_worker(qapp, tmp_path, monkeypatc
     timer.start(100)
     loop.exec()
     assert panel.cine_timer.isActive()
-    panel.stop_cine()
+    # Close study: saved, unloaded, back on the study list
+    win.close_study()
+    assert win.state.volume is None and win.state.labels is None and panel.cine is None
+    assert not panel.phases and not win.series and win.session.ct is None
+    assert win.pages.currentWidget() is win.studies_scroll and not panel.cine_timer.isActive()
+    for v in win.views.values():
+        assert not v.grab().isNull()  # placeholders paint without a volume
     win.close()

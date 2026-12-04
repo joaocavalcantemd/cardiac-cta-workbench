@@ -315,6 +315,10 @@ class MainWindow(QMainWindow):
         save.setToolTip("Save session: masks, valve planes, volumes and 4D choices to reopen and edit later (Ctrl+Shift+S)")
         save.clicked.connect(lambda: self.save_session(edited=True))
         bar.addWidget(save)
+        close = QPushButton("Close")
+        close.setToolTip("Close the study (it is saved first) and return to the study list (Ctrl+W)")
+        close.clicked.connect(self.close_study)
+        bar.addWidget(close)
         video = QPushButton("Video…")
         video.setToolTip("Save the 4D cine as MP4 or AVI: one view (axial, sagittal, coronal, 3D) or all four together")
         video.clicked.connect(self.save_video)
@@ -689,6 +693,54 @@ class MainWindow(QMainWindow):
         dock.raise_()
         self.fourd_dock = dock
 
+    def close_study(self) -> None:
+        """Save, unload the study (views, masks, 4D panel, cine memory) and go back to the study list."""
+        busy = (self.worker is not None and self.worker.is_running()) or self.fourd.is_running()
+        if busy:
+            ans = QMessageBox.question(
+                self, APPLICATION_NAME,
+                "A segmentation is running. Stop it and close the study?\n\nPhases already finished are kept.",
+            )
+            if ans != QMessageBox.Yes:
+                return
+            if self.fourd.is_running():
+                self.fourd.stop()
+            if self.worker is not None and self.worker.is_running():
+                self.cancel_worker()
+        study_uid = self.series[0].study_uid if self.series else None
+        # keep the work: single-phase session or the 4D session (both are also saved after each change)
+        if self.session.ai is not None and self.current_fourd_run is None and self.current_info is not None:
+            try:
+                session_store.save_single(self.session, self.current_info, self.source_path or "",
+                                          overlay=self.overlay_combo.currentText())
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Session not saved on close: %s", exc)
+        self.fourd.save_session()
+        self.fourd.detach_cine()
+        self.fourd.cine, self.fourd._cine_key = None, None
+        self.fourd.set_series([])
+        self.auto_chain = []
+        self.session = Session()
+        self.series = []
+        self.current_info = self.current_fourd_run = None
+        self.source_path = None
+        self.series_table.setRowCount(0)
+        self.series_details.clear()
+        self.study_info.setText("No study imported.")
+        self.open4d_button.hide()
+        self.load_button.setEnabled(False)
+        self.state.clear()
+        self._sync_landmarks()
+        self._update_results()
+        self.seg_progress.note("")
+        import gc
+
+        gc.collect()
+        self.show_page("studies")
+        if study_uid:
+            self.studies.select_study(study_uid)
+        self._status("Study closed.", busy=False)
+
     def save_video(self) -> None:
         from cardiac_cta.ui.video_export import save_video_dialog
 
@@ -870,6 +922,7 @@ class MainWindow(QMainWindow):
             ("Load synthetic phantom (test data)", self.load_phantom, None),
             ("Export results…", self.export, QKeySequence.Save),
             ("Save session", lambda: self.save_session(edited=True), QKeySequence("Ctrl+Shift+S")),
+            ("Close study", self.close_study, QKeySequence("Ctrl+W")),
             ("Studies page (directory, batch, sessions)", lambda: self.show_page("studies"), QKeySequence("Ctrl+H")),
         ):
             act = QAction(text, self)

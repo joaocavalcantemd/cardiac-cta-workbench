@@ -164,6 +164,12 @@ class View3D(QWidget):
         self.state.volumeChanged.connect(self._volume_changed)
 
     def _volume_changed(self) -> None:
+        if self.state.volume is None:  # study closed
+            if self.renderer is not None:
+                self.renderer.RemoveAllViewProps()
+                self.volume_actor, self.surface_actors, self.cursor_actor = None, [], None
+                self._render()
+            return
         if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
             # Headless tests: no OpenGL context, so leave the 3D view as a placeholder.
             self.placeholder.setText("3D view (not rendered in headless mode)")

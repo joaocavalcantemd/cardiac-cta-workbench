@@ -193,6 +193,7 @@ If the phases were segmented before, the cine starts playing straight away; othe
 8. **Save video…** (viewer toolbar) records the cine as MP4 (H.264) or AVI (Motion-JPEG): choose one view
    (axial, sagittal, coronal, 3D) or all four together, the speed and the number of cycles.
 9. **Save session** (viewer toolbar and 4D tab) stores the 4D analysis; it is also saved after every change.
+   **Close** (toolbar, Ctrl+W) saves, unloads the study and returns to the study list.
 10. **Export…** writes phase_volumes.csv, ventricular_function.csv, function_4d.xlsx and
    fourd_results.json. LV mass is in every file: per phase (*Phase volumes*), and at ED, at ES, mean and
    range (*Function*).

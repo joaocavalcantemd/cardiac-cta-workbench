@@ -98,6 +98,18 @@ class ViewerState(QObject):
         self.volumeChanged.emit()
         self.cursorChanged.emit()
 
+    def clear(self) -> None:
+        """No volume loaded (closing a study): views show their placeholder, memory is released."""
+        self._volume_owner = None
+        self.volume = None
+        self.grid = None
+        self.labels = None
+        self.landmarks = []
+        self.active_landmark = None
+        self.cursor_lps = None
+        self.volumeChanged.emit()
+        self.overlayChanged.emit()
+
     def show_frame(self, volume: np.ndarray, labels: np.ndarray | None, grid: DisplayGrid | None = None) -> None:
         """Swap in one frame of a cine. The crosshair, rotation and landmarks are kept; only a repaint is triggered.
 

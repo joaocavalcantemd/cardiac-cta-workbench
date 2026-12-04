@@ -275,6 +275,13 @@ class StudiesPage(QWidget):
         if self.entries and not self._selected_rows():
             self.table.selectRow(0)
 
+    def select_study(self, study_uid: str) -> None:
+        for r, e in enumerate(self.entries):
+            if e.study_uid == study_uid:
+                self.table.selectRow(r)
+                self.table.scrollToItem(self.table.item(r, 0))
+                return
+
     def _selected_rows(self) -> list[int]:
         return sorted({i.row() for i in self.table.selectionModel().selectedRows()}) if self.table.selectionModel() else []
 
