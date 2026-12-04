@@ -98,6 +98,22 @@ class ViewerState(QObject):
         self.volumeChanged.emit()
         self.cursorChanged.emit()
 
+    def show_frame(self, volume: np.ndarray, labels: np.ndarray | None, grid: DisplayGrid | None = None) -> None:
+        """Swap in one frame of a cine. The crosshair, rotation and landmarks are kept; only a repaint is triggered.
+
+        Passing a new ``grid`` (first frame of a cine) also refits the views (``volumeChanged``)."""
+        new_grid = grid is not None and grid is not self.grid
+        self._volume_owner = None
+        self.volume = volume
+        self.labels = labels
+        if new_grid:
+            cursor = self.cursor_lps
+            self.grid = grid
+            self.cursor_lps = grid.clamp_lps(cursor) if cursor is not None else grid.center_lps()
+            self.volumeChanged.emit()
+            self.cursorChanged.emit()
+        self.overlayChanged.emit()
+
     def set_labels(self, labels: np.ndarray | None) -> None:
         if labels is not None and self.volume is not None and labels.shape != self.volume.shape:
             raise ValueError("Label array does not match the display grid")

@@ -60,6 +60,4 @@ The licensed heartchambers_highres model is not run on CI because the licence ke
 ## 6. Not tested
 
 - Manual-reference accuracy (Dice, volume agreement) on any dataset.
-- Multiphase (4D) analysis: not implemented yet.
-- GPU inference.
 - Other vendors' DICOM beyond the data listed above.

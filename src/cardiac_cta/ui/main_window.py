@@ -383,6 +383,13 @@ class MainWindow(QMainWindow):
         self.load_button.setEnabled(False)
         self.load_button.clicked.connect(self.load_selected_series)
         lay.addWidget(self.load_button)
+        # A phase of a multiphase series: open the whole series in the 4D tab (segment all phases, then play).
+        self.open4d_button = QPushButton("Open as 4D (all phases)")
+        self.open4d_button.setStyleSheet("font-weight:bold")
+        self.open4d_button.setToolTip("Segment every phase of this multiphase series (or reuse saved results) and play the cycle")
+        self.open4d_button.hide()
+        self.open4d_button.clicked.connect(self.open_selected_as_4d)
+        lay.addWidget(self.open4d_button)
         dock.setWidget(w)
         dock.setMinimumWidth(220)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
@@ -616,13 +623,12 @@ class MainWindow(QMainWindow):
         # Tabbed with the segmentation panel on the right, so the four views keep the full height.
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
         self.tabifyDockWidget(self.seg_dock, dock)
-        self.seg_dock.raise_()
         self.results_dock = dock
 
     def _build_fourd_dock(self) -> None:
         from cardiac_cta.ui.fourd_panel import FourDPanel
 
-        dock = QDockWidget("E · 4D", self)
+        dock = QDockWidget("4D · Cardiac cycle", self)
         dock.setObjectName("fourd_dock")
         self.fourd = FourDPanel(self)
         scroll = QScrollArea()
@@ -632,8 +638,11 @@ class MainWindow(QMainWindow):
         scroll.setWidget(self.fourd)
         dock.setWidget(scroll)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
-        self.tabifyDockWidget(self.results_dock, dock)
-        self.seg_dock.raise_()
+        # 4D is the first tab on the right and raised by default; per-structure Results are hidden (View menu).
+        self.tabifyDockWidget(dock, self.seg_dock)
+        self.tabifyDockWidget(self.seg_dock, self.results_dock)
+        self.results_dock.hide()
+        dock.raise_()
         self.fourd_dock = dock
 
     def load_phase_result(self, info, run_dir: Path) -> None:
@@ -808,6 +817,9 @@ class MainWindow(QMainWindow):
                 self.series_table.setItem(row, col, item)
         self._update_study_info()
         self.fourd.set_series(series)
+        if self.fourd.groups:
+            self.fourd_dock.show()
+            self.fourd_dock.raise_()
         n_ok = sum(s.is_loadable for s in series)
         self._status(f"Found {len(series)} series ({n_ok} loadable CT stacks). Suggested series highlighted.", busy=False)
         if best is not None:
@@ -845,6 +857,21 @@ class MainWindow(QMainWindow):
             lines += ["", "Warnings:", *s.warnings]
         self.series_details.setPlainText("\n".join(lines))
         self.load_button.setEnabled(s.is_loadable)
+        group = self.fourd.groups.get(s.series_uid) if s.phase_label else None
+        if group:
+            self.open4d_button.setText(f"Open as 4D ({len(group)} phases)")
+            self.load_button.setText("Load this phase only")
+        else:
+            self.load_button.setText("Load selected series")
+        self.open4d_button.setVisible(bool(group))
+
+    def open_selected_as_4d(self) -> None:
+        s = self._selected_series()
+        if s is None or s.series_uid not in self.fourd.groups:
+            return
+        self.fourd_dock.show()
+        self.fourd_dock.raise_()
+        self.fourd.open_series(s.series_uid)
 
     def load_selected_series(self) -> None:
         s = self._selected_series()
@@ -866,6 +893,7 @@ class MainWindow(QMainWindow):
     def _series_loaded(self, result, auto: bool = True) -> None:
         ct, session = result
         self.session = session
+        self.fourd.detach_cine()
         self.state.set_volume(np.asarray(session.display_array()), session.grid, owner=session.display_image)
         self._sync_landmarks()
         self._update_results()
@@ -908,7 +936,6 @@ class MainWindow(QMainWindow):
     def _run_next_auto(self) -> None:
         if not self.auto_chain:
             if self.session.ai is not None:
-                self.results_dock.raise_()
                 self.propose_landmarks(then_refine=True)
             return
         model_id = self.auto_chain.pop(0)
@@ -1399,7 +1426,6 @@ class MainWindow(QMainWindow):
             note = " (from auto-proposed planes: review them in the Landmarks tab)" if auto and unvalidated else ""
             self._status("Refined mask created" + note + ". Raw AI masks are unchanged.", busy=False)
             self.seg_progress.note("Done: AI masks, landmarks and refined volumes ready" + note)
-            self.results_dock.raise_()
 
         self._run_task(Task(job), done)
 

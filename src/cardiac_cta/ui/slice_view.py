@@ -13,9 +13,10 @@ Mouse
   drag a round handle .... rotate the crosshair; the other two planes rotate
                            about this view's normal (this view does not rotate)
   right drag ............. window (horizontal) / level (vertical)
-  middle drag, Ctrl+left . pan
-  wheel .................. zoom all three views together, about the crosshair (roll down = zoom in)
-  Up / Down, Ctrl+wheel .. scroll along the plane normal
+  hold the wheel button
+  down and drag .......... zoom all three views together, about the crosshair (drag up = zoom in)
+  Ctrl+left drag ......... pan (Ctrl+wheel-button drag also pans)
+  wheel roll, Up / Down .. scroll along the plane normal
   landmark edit mode ..... drag points; Shift+click adds to the selected landmark
 Keys: R resets zoom/pan, O resets the crosshair orientation.
 """
@@ -35,6 +36,8 @@ from cardiac_cta.geometry.mpr import apply_window
 from cardiac_cta.labels import BY_CODE, lut_rgba
 from cardiac_cta.landmarks.model import STATUS_PROPOSED, STATUS_VALIDATED
 from cardiac_cta.ui.viewer_state import PLANES, ViewerState
+
+ZOOM_PX_PER_E = 150.0  # wheel-button drag: 150 px up multiplies the zoom by e (about 2.7x)
 
 PLANE_COLORS = {"axial": QColor(255, 215, 0), "coronal": QColor(80, 200, 120), "sagittal": QColor(80, 160, 255)}
 LANDMARK_COLORS = {STATUS_PROPOSED: QColor(255, 170, 0), STATUS_VALIDATED: QColor(0, 230, 120)}
@@ -67,6 +70,7 @@ class SliceView(QWidget):
         self._drag_start = QPointF()
         self._drag_wl = (0.0, 0.0)
         self._drag_pan = QPointF()
+        self._drag_zoom = 1.0
         self._drag_point: tuple[object, int] | None = None
         self._rot_angle = 0.0
         self._scroll_done = 0
@@ -452,8 +456,12 @@ class SliceView(QWidget):
             self._scroll_done = 0
         elif event.button() == Qt.RightButton:
             self._drag_mode, self._drag_wl = "wl", (self.state.window_center, self.state.window_width)
-        elif event.button() == Qt.MiddleButton:
+        elif event.button() == Qt.MiddleButton and event.modifiers() & Qt.ControlModifier:
             self._drag_mode, self._drag_pan = "pan", QPointF(self.pan)
+        elif event.button() == Qt.MiddleButton:
+            # Hold the wheel button down and drag: zoom all three views (drag up = zoom in).
+            self._drag_mode, self._drag_zoom = "zoom", self.state.zoom
+            self.setCursor(Qt.SizeVerCursor)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self.state.grid is None:
@@ -483,6 +491,8 @@ class SliceView(QWidget):
         elif self._drag_mode == "wl":
             c0, w0 = self._drag_wl
             self.state.set_window(c0 - delta.y() * 2.0, max(1.0, w0 + delta.x() * 4.0))
+        elif self._drag_mode == "zoom":
+            self.state.set_zoom(self._drag_zoom * math.exp(-delta.y() / ZOOM_PX_PER_E))
         elif self._drag_mode == "pan":
             self.pan = self._drag_pan + delta
             self.update()
@@ -495,7 +505,7 @@ class SliceView(QWidget):
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if self._drag_mode == "press":
             self.state.set_cursor_lps(self.widget_to_lps(event.position()))
-        if self._drag_mode == "scroll":
+        if self._drag_mode in ("scroll", "zoom"):
             self.setCursor(Qt.CrossCursor)
         if self._drag_mode == "point":
             self.landmarkEdited.emit()
@@ -509,12 +519,8 @@ class SliceView(QWidget):
             return
         dy = event.angleDelta().y()
         steps = int(np.sign(dy)) if dy else 0
-        if event.modifiers() & Qt.ControlModifier:
-            if steps:
-                self.scroll(steps)
-        elif steps:
-            # Rolling the wheel down (towards you) zooms in; all three MPR views share the zoom.
-            self.state.set_zoom(self.state.zoom * (1.15 if steps < 0 else 1 / 1.15))
+        if steps:
+            self.scroll(steps)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         key = event.key()

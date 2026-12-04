@@ -8,11 +8,12 @@ resumes where it stopped). Only one phase's images are held in memory at a time.
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
 import SimpleITK as sitk
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -25,15 +26,18 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSlider,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from cardiac_cta import cine as cine_mod
 from cardiac_cta import fourd
 from cardiac_cta.dicom.loader import load_series
-from cardiac_cta.labels import BY_KEY
+from cardiac_cta.labels import BY_CODE, BY_KEY
 from cardiac_cta.logging_config import get_logger
 from cardiac_cta.segmentation import totalseg
 from cardiac_cta.segmentation.models import HEARTCHAMBERS_HIGHRES
@@ -171,6 +175,13 @@ class FourDPanel(QWidget):
         self._t0 = 0.0
         self._phase_t0 = 0.0
         self._manual: dict[str, tuple[int | None, int | None]] = {k: (None, None) for k in fourd.VENTRICLES}
+        self.cine: cine_mod.Cine | None = None
+        self._cine_key: tuple | None = None
+        self._cine_pos = 0
+        self._cine_shown = False  # the viewer currently shows cine frames
+        self._cine_loading = False
+        self.cine_timer = QTimer(self)
+        self.cine_timer.timeout.connect(self._cine_tick)
 
         lay = QVBoxLayout(self)
         info = QLabel(
@@ -211,8 +222,33 @@ class FourDPanel(QWidget):
         lay.addWidget(self.status)
 
         self.curve = VolumeCurve()
-        self.curve.phaseClicked.connect(self.view_phase)
+        self.curve.phaseClicked.connect(self._curve_clicked)
         lay.addWidget(self.curve, 2)
+
+        # Cine: play the segmented phases through the cardiac cycle in the MPR and 3D views.
+        row = QHBoxLayout()
+        self.play_button = QPushButton("▶ Play")
+        self.play_button.setToolTip("Play the segmentation through the cardiac cycle (all segmented phases)")
+        self.play_button.setStyleSheet("font-weight:bold")
+        self.play_button.setEnabled(False)
+        self.play_button.clicked.connect(self.toggle_play)
+        self.frame_slider = QSlider(Qt.Horizontal)
+        self.frame_slider.setEnabled(False)
+        self.frame_slider.setToolTip("Phase shown (drag to step through the cycle)")
+        self.frame_slider.valueChanged.connect(self._slider_moved)
+        self.fps_spin = QSpinBox()
+        self.fps_spin.setRange(1, 30)
+        self.fps_spin.setValue(8)
+        self.fps_spin.setSuffix(" fps")
+        self.fps_spin.setToolTip("Cine speed (phases per second)")
+        self.fps_spin.valueChanged.connect(lambda v: self.cine_timer.setInterval(int(1000 / v)))
+        row.addWidget(self.play_button)
+        row.addWidget(self.frame_slider, 1)
+        row.addWidget(self.fps_spin)
+        lay.addLayout(row)
+        self.cine_label = QLabel("")
+        self.cine_label.setStyleSheet("color:#9aa3ad")
+        lay.addWidget(self.cine_label)
 
         sel = QFormLayout()
         self.ed_es: dict[str, tuple[QComboBox, QComboBox]] = {}
@@ -277,6 +313,8 @@ class FourDPanel(QWidget):
         uid = self.series_combo.currentData()
         if uid is None or self.is_running():
             return
+        self.stop_cine()
+        self.cine, self._cine_key = None, None
         self.infos = self.groups[uid]
         self.out_dir = fourd.run_folder(self.infos[0].study_uid, uid)
         self.phases = []
@@ -299,6 +337,21 @@ class FourDPanel(QWidget):
         else:
             self.status.setText("Choose the phases and press Segment phases.")
         self._refresh()
+
+    def open_series(self, uid: str) -> None:
+        """One click from the Study panel: reuse saved phases and play them, or segment the missing ones."""
+        pos = self.series_combo.findData(uid)
+        if pos < 0 or self.is_running():
+            return
+        if pos != self.series_combo.currentIndex():
+            self.series_combo.setCurrentIndex(pos)  # loads saved results
+        pct = [p.percent for p in self.phases]
+        wanted = fourd.default_phase_selection(pct)
+        if all(self.phases[i].status == "done" for i in wanted) and len(self._cine_items()) >= 2:
+            if not self.cine_timer.isActive():
+                self.toggle_play()
+        else:
+            self.start()
 
     def _phase_dir(self, pr: fourd.PhaseResult, idx: int) -> Path:
         return fourd.phase_dir(self.out_dir, pr.percent, idx)
@@ -338,6 +391,7 @@ class FourDPanel(QWidget):
             self.status.setText("All selected phases are already segmented (results are kept in the run folder).")
             self._refresh()
             return
+        self.stop_cine()
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._n_total = len(self.queue)
         self._t0 = time.time()
@@ -361,7 +415,7 @@ class FourDPanel(QWidget):
     def _next(self) -> None:
         if not self.queue:
             el = int(time.time() - self._t0)
-            self.status.setText(f"Finished in {el // 60}:{el % 60:02d}.")
+            self.status.setText(f"Finished in {el // 60}:{el % 60:02d}. Press Play to see the segmentation through the cycle.")
             self.progress.setValue(100)
             self._finish()
             self._refresh()
@@ -509,6 +563,11 @@ class FourDPanel(QWidget):
                     item.setForeground(QColor(130, 130, 130))
                 self.table.setItem(r, c, item)
         self.curve.set_data(self.phases, self.functions, self.current_index)
+        n_done = len(self._cine_items())
+        self.play_button.setEnabled(n_done >= 2 and not self.is_running() and not self._cine_loading)
+        if not self._cine_shown and not self._cine_loading:
+            self.cine_label.setText(f"Press Play to see the segmentation through the cycle ({n_done} phases)."
+                                    if n_done >= 2 else "")
 
     def view_phase(self, i: int) -> None:
         if i is None or i < 0 or i >= len(self.phases):
@@ -516,9 +575,129 @@ class FourDPanel(QWidget):
         pr = self.phases[i]
         if pr.status != "done":
             return
+        self.stop_cine()
+        self._cine_shown = False
         self.current_index = i
         self.curve.set_data(self.phases, self.functions, i)
         self.host.load_phase_result(self.infos[i], Path(pr.run_dir))
+
+    # ------------------------------------------------------------------ cine
+    def _cine_items(self) -> list[tuple[int, str, object, Path]]:
+        return [
+            (i, p.label, self.infos[i], Path(p.run_dir))
+            for i, p in enumerate(self.phases)
+            if p.status == "done" and p.run_dir and i < len(self.infos)
+        ]
+
+    def _curve_clicked(self, i: int) -> None:
+        if self._cine_shown and self.cine is not None:
+            pos = next((n for n, f in enumerate(self.cine.frames) if f.index == i), None)
+            if pos is not None:
+                self.show_cine_frame(pos)
+                return
+        self.view_phase(i)
+
+    def toggle_play(self) -> None:
+        if self.cine_timer.isActive():
+            self.stop_cine()
+            return
+        items = self._cine_items()
+        key = (self.series_combo.currentData(), tuple(str(it[3]) for it in items))
+        if self.cine is not None and key == self._cine_key:
+            self._start_playing()
+            return
+        if self.host.worker is not None and self.host.worker.is_running():
+            QMessageBox.warning(self, "4D", "Wait for the running segmentation to finish first.")
+            return
+        self._cine_loading = True
+        self.play_button.setEnabled(False)
+        self.play_button.setText("Loading…")
+        self.cine_label.setText(f"Preparing the cine: reading {len(items)} phases and their segmentations…")
+        surfaces = None
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            from cardiac_cta.ui.view3d import label_surfaces
+
+            codes = sorted(BY_CODE)
+
+            def surfaces(lab, grid):
+                return label_surfaces(lab, grid.origin, grid.spacing, codes, smooth_iterations=10)
+
+        def job(progress, cancelled):
+            return cine_mod.build_cine(
+                items, lambda info: load_series(info).image, surfaces=surfaces, progress=progress, cancelled=cancelled
+            )
+
+        def done(c: cine_mod.Cine):
+            self._cine_loading = False
+            self.play_button.setText("▶ Play")
+            self.cine, self._cine_key = c, key
+            log.info("Cine ready: %d frames, %.0f MB", len(c.frames), c.nbytes() / 1e6)
+            self.frame_slider.blockSignals(True)
+            self.frame_slider.setRange(0, len(c.frames) - 1)
+            self.frame_slider.blockSignals(False)
+            self.frame_slider.setEnabled(True)
+            self._cine_pos = 0
+            self._refresh()
+            self._start_playing()
+
+        def failed(msg: str):
+            self._cine_loading = False
+            self.play_button.setText("▶ Play")
+            self.cine_label.setText(f"Cine could not be prepared: {msg[:120]}")
+            self._refresh()
+
+        self.host._run_task(Task(job), done, on_fail=failed, on_progress=self.host._progress)
+
+    def _start_playing(self) -> None:
+        self.show_cine_frame(self._cine_pos)
+        self.cine_timer.start(int(1000 / self.fps_spin.value()))
+        self.play_button.setText("❚❚ Pause")
+
+    def stop_cine(self) -> None:
+        self.cine_timer.stop()
+        self.play_button.setText("▶ Play")
+
+    def detach_cine(self) -> None:
+        """The viewer shows something else now (another series or a full phase)."""
+        self.stop_cine()
+        self._cine_shown = False
+
+    def _cine_tick(self) -> None:
+        if self.cine is None or not self.cine.frames:
+            self.stop_cine()
+            return
+        self.show_cine_frame((self._cine_pos + 1) % len(self.cine.frames))
+
+    def _slider_moved(self, pos: int) -> None:
+        if self.cine is not None:
+            self.show_cine_frame(pos)
+
+    def show_cine_frame(self, pos: int) -> None:
+        if self.cine is None or not self.cine.frames:
+            return
+        pos = max(0, min(pos, len(self.cine.frames) - 1))
+        f = self.cine.frames[pos]
+        state = self.host.state
+        new_grid = state.grid is not self.cine.grid
+        state.show_frame(f.ct, f.labels, self.cine.grid)
+        self._cine_shown = True
+        self._cine_pos = pos
+        if f.surfaces:
+            view3d = self.host.view3d
+            if new_grid:  # the CT volume rendering is rebuilt first (deferred); add the surfaces after it
+                QTimer.singleShot(0, lambda s=f.surfaces: view3d.render_surfaces(s))
+            else:
+                view3d.render_surfaces(f.surfaces)
+        self.current_index = f.index
+        self.curve.current = f.index
+        self.curve.update()
+        self.frame_slider.blockSignals(True)
+        self.frame_slider.setValue(pos)
+        self.frame_slider.blockSignals(False)
+        self.table.selectRow(f.index)
+        lv = self.phases[f.index].volumes.get("LV") if f.index < len(self.phases) else None
+        extra = f" · LV {lv:.0f} mL" if lv else ""
+        self.cine_label.setText(f"{f.label}{extra}  ({pos + 1}/{len(self.cine.frames)}, cropped to the heart)")
 
     def export(self) -> None:
         if not any(p.status == "done" for p in self.phases):

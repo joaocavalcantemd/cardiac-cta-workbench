@@ -239,19 +239,25 @@ class View3D(QWidget):
         except Exception as exc:  # noqa: BLE001
             log.warning("Volume rendering failed: %s", exc)
 
-    def render_surfaces(self) -> None:
-        """Add segmentation surfaces (visible structures follow the overlay toggles)."""
+    def render_surfaces(self, surfaces: dict | None = None) -> None:
+        """Add segmentation surfaces (visible structures follow the overlay toggles).
+
+        ``surfaces`` (code -> vtkPolyData) are precomputed ones, e.g. one cine frame; otherwise they are built from
+        the current labels."""
         labels = self.state.labels
-        if labels is None or self.state.grid is None or not self._ensure_widget():
+        if (surfaces is None and labels is None) or self.state.grid is None or not self._ensure_widget():
             return
         import vtk
 
         for a in self.surface_actors:
             self.renderer.RemoveActor(a)
         self.surface_actors = []
-        n_vox = int(np.count_nonzero(labels))
-        down = 2 if labels.size > 120_000_000 or n_vox > 8_000_000 else 1
-        surfaces = label_surfaces(labels, self.state.grid.origin, self.state.grid.spacing, sorted(self.state.visible_codes), downsample=down)
+        if surfaces is None:
+            n_vox = int(np.count_nonzero(labels))
+            down = 2 if labels.size > 120_000_000 or n_vox > 8_000_000 else 1
+            surfaces = label_surfaces(labels, self.state.grid.origin, self.state.grid.spacing, sorted(self.state.visible_codes), downsample=down)
+        else:
+            surfaces = {c: p for c, p in surfaces.items() if c in self.state.visible_codes}
         for code, poly in surfaces.items():
             mapper = vtk.vtkPolyDataMapper()
             mapper.SetInputData(poly)

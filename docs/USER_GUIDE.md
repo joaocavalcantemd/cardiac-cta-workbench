@@ -48,11 +48,11 @@ three large panels). The window opens maximized and always fits the screen.
 
 | Action | Mouse / key |
 |---|---|
-| Scroll slices | **hold the left button and drag up/down** on the image; also ↑/↓, PgUp/PgDn, Ctrl + wheel |
+| Scroll slices | **hold the left button and drag up/down** on the image; also **roll the wheel**, ↑/↓, PgUp/PgDn |
 | Move crosshair (all views follow) | left click, or grab the crosshair centre or a line and drag |
 | Rotate crosshair (double-oblique) | drag a **round handle** on a crosshair line |
-| Zoom (all three MPR views together, centred on the crosshair) | wheel: roll down to zoom in, up to zoom out |
-| Pan | middle drag or Ctrl + left drag |
+| Zoom (all three MPR views together, centred on the crosshair) | **press the wheel button down, hold it and drag**: up zooms in, down zooms out |
+| Pan | Ctrl + left drag (or Ctrl + wheel-button drag) |
 | Window / level | right drag (horizontal = width, vertical = level) or *Window preset* |
 | Reset zoom/pan · reset rotation · centre crosshair | R · O · C (or *Fit*, *Reset rotation*, *View* menu) |
 
@@ -110,7 +110,7 @@ Landmarks tab:
 
 ## 8. Quantification and QC
 
-*D · Results* tab (right side, next to the segmentation panel): volumes (mL) of LV, RV, LA, RA cavities and LV myocardium for raw and refined masks, and estimated
+*D · Results* panel (hidden by default; open it from the *View* menu): volumes (mL) of LV, RV, LA, RA cavities and LV myocardium for raw and refined masks, and estimated
 LV mass = LV myocardial volume × 1.05 g/mL. Volumes are voxel count × voxel volume on the original CT grid.
 These are single-phase segmentation volumes; EF, EDV, ESV and stroke volume are deliberately not reported.
 
@@ -120,8 +120,12 @@ coverage).
 
 ## 8a. Multiphase (4D) function
 
-Tab *E · 4D* (right side). After a study is scanned it lists every multiphase series (at least three
-phases).
+Tab *4D · Cardiac cycle* (right side, the first tab, raised automatically when a study has a multiphase series).
+It lists every multiphase series (at least three phases).
+
+Quickest route: select any phase of the multiphase series in the Study panel and press **Open as 4D (N phases)**.
+If the phases were segmented before, the cine starts playing straight away; otherwise *Segment phases* starts.
+(*Load this phase only* still opens a single phase.)
 
 1. Choose the series and the phases: *Every 10 %* (default, faster), *All phases*, or *Add neighbours of ED / ES*
    to refine the extremes after a first pass.
@@ -134,7 +138,12 @@ phases).
 4. EDV, ESV, SV = EDV − ESV and EF = SV / EDV are shown per ventricle only when at least 5 phases spanning at
    least 60 % of R-R are analysed. Click a point on the curve, or double-click a row, to review that phase's masks
    in the MPR views.
-5. **Export 4D results…** writes phase_volumes.csv, ventricular_function.csv, function_4d.xlsx and
+5. **▶ Play** plays the segmentation through the cardiac cycle in the three MPR views and the 3D view
+   (first use reads every segmented phase, about a few seconds per phase). The slider steps through the phases,
+   the spin box sets the speed (phases per second), and the curve marks the phase shown. The cine is cropped
+   to the heart; crosshair, rotation and zoom are kept while it plays. Clicking the curve while the cine is shown
+   jumps to that phase; *View selected phase* opens the full phase for review and landmark editing.
+6. **Export 4D results…** writes phase_volumes.csv, ventricular_function.csv, function_4d.xlsx and
    fourd_results.json.
 
 Headless: `CardiacCTAWorkbench-cli.exe --analyze <study> --out <folder> --series-number N --all-phases

@@ -120,6 +120,37 @@ def test_postprocess_phase_refines_with_annulus_planes(tmp_path):
     assert pr.volumes["LV"] <= pr.volumes_raw["LV"] and pr.volumes["LV"] > 0
 
 
+def test_build_cine_crops_to_heart_and_aligns_phases(tmp_path):
+    import SimpleITK as sitk
+
+    from cardiac_cta.cine import build_cine, heart_box
+
+    lab = np.zeros((20, 30, 40), np.uint8)
+    lab[8:12, 10:20, 15:25] = 1
+    box = heart_box(lab, (1.0, 1.0, 2.0), margin_mm=4)
+    assert box == (slice(6, 14), slice(6, 24), slice(11, 29))
+    items = []
+    cts = {}
+    for n in range(3):
+        ct = sitk.GetImageFromArray(np.full((20, 30, 40), 100 * n, np.int16))
+        ct.SetSpacing((1.0, 1.0, 2.0))
+        ct.SetOrigin((-20.0, -15.0, 0.0))
+        l = sitk.GetImageFromArray(np.roll(lab, n, axis=2))
+        l.CopyInformation(ct)
+        d = tmp_path / f"p{n}"
+        d.mkdir()
+        sitk.WriteImage(l, str(d / "segmentation_refined_labels.nii.gz"))
+        cts[n] = ct
+        items.append((n, f"{n * 10}%", n, d))
+    seen = []
+    c = build_cine(items, lambda info: cts[info], margin_mm=4, progress=lambda a, b: seen.append((a, b)))
+    assert len(c.frames) == 3 and seen[-1] == (3, 3)
+    assert c.grid.size == (18, 18, 8)
+    assert np.allclose(c.grid.origin, (-20 + 11, -15 + 6, 0 + 2 * 6))
+    assert all(f.ct.shape == f.labels.shape == (8, 18, 18) for f in c.frames)
+    assert c.frames[2].ct[0, 0, 0] == 200 and c.frames[2].labels.sum() == c.frames[0].labels.sum()
+
+
 def test_fourd_panel_runs_all_phases_with_stub_worker(qapp, tmp_path, monkeypatch):
     import sys
     from pathlib import Path
@@ -174,4 +205,48 @@ def test_fourd_panel_runs_all_phases_with_stub_worker(qapp, tmp_path, monkeypatc
     # results survive a restart of the panel (resume from the run folder)
     win.fourd._series_changed()
     assert all(p.status == "done" for p in win.fourd.phases)
+
+    # cine: Play prepares all phases on one cropped grid and steps through them, keeping the crosshair
+    panel = win.fourd
+    assert panel.play_button.isEnabled()
+    panel.toggle_play()
+    loop = QEventLoop()
+    timer.timeout.disconnect()
+    timer.timeout.connect(lambda: panel.cine is not None and loop.quit())
+    QTimer.singleShot(60_000, loop.quit)
+    loop.exec()
+    assert panel.cine is not None and len(panel.cine.frames) == 6
+    assert panel.cine_timer.isActive() and panel.play_button.text().endswith("Pause")
+    state = win.state
+    assert state.grid is panel.cine.grid and state.labels is not None
+    assert state.labels.shape == state.volume.shape
+    cursor = np.array(state.cursor_lps)
+    state.set_zoom(2.0)
+    lv_voxels = []
+    for pos in range(6):
+        panel.show_cine_frame(pos)
+        assert panel.curve.current == panel.cine.frames[pos].index
+        lv_voxels.append(int(np.count_nonzero(state.labels == 1)))
+        assert np.allclose(state.cursor_lps, cursor) and state.zoom == 2.0
+    assert lv_voxels[0] > lv_voxels[3]  # the LV shrinks towards ES in the stand-in worker
+    panel._cine_tick()
+    assert panel._cine_pos == 0  # wraps around after the last phase
+    panel.toggle_play()  # pause
+    assert not panel.cine_timer.isActive() and panel.play_button.text().endswith("Play")
+    panel._curve_clicked(4)  # while the cine is shown, clicking the curve jumps to that frame
+    assert panel._cine_pos == 4 and panel.frame_slider.value() == 4
+    # Study panel: a phase of the multiphase series offers "Open as 4D"
+    win._scan_done(series)
+    assert not win.fourd_dock.isHidden()
+    assert win.results_dock.isHidden()  # per-structure Results are hidden by default (View menu)
+    win.series_table.selectRow(2)
+    assert win.open4d_button.isVisibleTo(win) and "6 phases" in win.open4d_button.text()
+    assert win.load_button.text() == "Load this phase only"
+    win.open_selected_as_4d()  # all phases saved: goes straight to playing (after preparing the cine again)
+    loop = QEventLoop()
+    QTimer.singleShot(60_000, loop.quit)
+    timer.start(100)
+    loop.exec()
+    assert panel.cine_timer.isActive()
+    panel.stop_cine()
     win.close()
