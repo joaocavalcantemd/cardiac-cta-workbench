@@ -1,0 +1,149 @@
+# Cardiac CTA Workbench — User guide (v0.2, research use only)
+
+## 1. Installation
+
+1. Run `CardiacCTAWorkbench-Setup.exe`. Installation is per user by default (no administrator rights);
+   choose *Install for all users* in the first dialog if you prefer `C:\Program Files`.
+2. Optionally tick *Create a desktop shortcut*.
+3. Launch **Cardiac CTA Workbench** from the Start menu or desktop.
+
+No Python, command prompt or server is needed. Application data (settings, logs, model weights, temporary runs)
+lives in `%LOCALAPPDATA%\CardiacCTAWorkbench`.
+
+## 2. First-time model setup
+
+The installer does **not** contain AI weights (licensing).
+
+1. Right panel → **Segmentation** tab → model *TotalSegmentator heartchambers_highres*.
+2. **Licence…** → read the terms, enter your TotalSegmentator licence number (free academic licence:
+   <https://backend.totalsegmentator.com/license-academic/>), tick the acceptance box → OK. The number is validated
+   online with the TotalSegmentator licence server and stored locally.
+3. **Install model weights…** → accept → the weights for the cropping model (task 297, open licence) and the
+   chamber model (task 301, licensed) are downloaded with progress shown in the log (about 0.5–1 GB in total).
+4. The status line turns green: **● Model ready**.
+
+The optional second model *TotalSegmentator total (heart, LAA, pulmonary veins, SVC, IVC)* uses open weights and is
+used for atrial boundary refinement (it does not divide the heart into chambers).
+
+Status values shown: *Model unavailable*, *Licence unavailable*, *Model downloading*, *Model ready*,
+*Inference running*, *Inference completed*, *Inference failed*, *Segmentation loaded*.
+
+## 3. Loading a study
+
+1. **Import folder…** (a DICOM folder, sub-folders included) or **Import ZIP…**.
+2. The series table lists every series with its status:
+   * *CT stack* — loadable single-frame CT series. Multiphase series are split per phase (e.g. `[75% R-R]`).
+   * *localizer* — scout/topogram, excluded.
+   * *not supported* — enhanced multi-frame, secondary capture, non-CT, gantry-tilted or incomplete stacks. The
+     details box explains why.
+3. The most likely CTA series (thin, ECG-gated, cardiac description) is highlighted and pre-selected. **Always
+   confirm the series yourself**, then **Load selected series** (or double-click).
+4. Patient identifiers are hidden by default (a pseudonym is shown); tick *Show patient identifiers* to display them.
+   Identifiers are never written to logs or exports.
+
+## 4. Viewing (MPR)
+
+Default layout: axial and coronal on top, sagittal and 3D below (*Layout* → *1 × 3 MPR* for three large panels).
+
+| Action | Mouse / key |
+|---|---|
+| Move crosshair (all views follow) | left click / drag |
+| Rotate crosshair (double-oblique) | drag a **round handle** on a crosshair line |
+| Scroll slices | wheel, ↑/↓, PgUp/PgDn |
+| Zoom | Ctrl + wheel |
+| Pan | middle drag or Ctrl + left drag |
+| Window / level | right drag (horizontal = width, vertical = level) or *Window preset* |
+| Reset zoom/pan · reset rotation | R · O (or the toolbar buttons) |
+
+Double-oblique MPR: dragging a handle in one view rotates the **other two** planes about that view's normal through
+the crosshair point. The view you are dragging in does not rotate; only its crosshair lines turn. The three planes
+always remain mutually orthogonal. This is how short-axis, two-, three- and four-chamber style planes are built for
+checking chamber borders.
+
+Displayed coordinates are RAS millimetres (x+ patient right, y+ anterior, z+ superior); exports also give DICOM LPS.
+Orientation letters update for oblique planes (e.g. *AL*, *PR*).
+
+## 5. Running segmentation
+
+1. Choose CPU threads (default: all but one core).
+2. **Run segmentation**. The CT is written as NIfTI (geometry preserved) to a temporary run folder and the model
+   runs in a separate process; progress and the log appear in the panel. Typical CPU time is several minutes.
+3. When finished the masks are loaded, checked against the CT geometry (size, spacing, origin, direction) and shown.
+   If the geometry differs they are resampled with nearest-neighbour interpolation and this is reported in QC.
+
+**Cancel** stops the worker process. *File → Delete temporary segmentation runs* removes the run folders.
+
+## 6. Reviewing masks
+
+* Overlay source: *AI segmentation (raw)*, *Refined segmentation*, *Auxiliary vessels / appendage* or *AI + auxiliary*.
+* Toggle structures (LV, RV, LA, RA, MYO, AO, PA, …), opacity, and *Outline* mode.
+* The 3D panel: **Render 3D surfaces**, then rotate with the left mouse button, zoom with the wheel; *Anterior /
+  Left / Posterior / Superior* presets. Surfaces are smoothed for display only.
+
+## 7. Landmarks and refinement
+
+Landmarks tab:
+
+1. **Propose from AI masks** — mitral, tricuspid, aortic and pulmonary annular planes are fitted to the interfaces
+   LA–LV, RA–RV, LV–aorta and RV–pulmonary artery. If the auxiliary model has been run, pulmonary vein ostia,
+   LAA ostium and SVC/IVC junctions are proposed too. Proposals are *auto-proposed* (orange) with a heuristic
+   confidence (planarity and interface size; not a calibrated probability).
+2. Review each landmark: select it, **Jump to**, rotate the crosshair to look along the plane, tick *Edit points in
+   views* and drag points; Shift+click adds a point; at least 3 points define the plane. The plane trace is shown
+   as a dashed line in every view.
+3. **Mark validated** (green). **New** creates a landmark of the chosen type for manual placement (e.g. a variant
+   pulmonary vein ostium or a common trunk).
+4. **Apply refinement → refined mask**. Each enabled plane removes voxels of the structures it limits on the far side
+   of the plane, within a local cylinder around the annulus/ostium (1.5 × radius, 60 mm deep), then each structure
+   keeps its largest connected part:
+   * mitral plane limits LV, LV myocardium and LA; tricuspid limits RV and RA;
+   * aortic plane limits LV; pulmonary plane limits RV;
+   * pulmonary vein ostia and LAA ostium limit LA; SVC and IVC junctions limit RA.
+   Optionally *subtract LAA / pulmonary vein / SVC / IVC labels* of the auxiliary model.
+5. Raw AI masks are never modified; refined masks are stored and exported separately.
+
+## 8. Quantification and QC
+
+Bottom panel: volumes (mL) of LV, RV, LA, RA cavities and LV myocardium for raw and refined masks, and estimated
+LV mass = LV myocardial volume × 1.05 g/mL. Volumes are voxel count × voxel volume on the original CT grid.
+These are single-phase segmentation volumes; EF, EDV, ESV and stroke volume are deliberately not reported.
+
+QC flags: empty segmentation, missing structure, geometry mismatch (resampled), volume outside a generous review
+range, fragmented mask (>5 % outside the largest component), structure touching the scan edge (possible incomplete
+coverage).
+
+## 9. Export
+
+**Export results…** creates `<pseudonym>_<date>_<time>/` containing:
+
+| File | Content |
+|---|---|
+| `model_output_original_<task>.nii.gz` | the model's output file, byte-identical |
+| `segmentation_AI_labels.nii.gz`, `segmentation_refined_labels.nii.gz` | label maps in application codes (legend in provenance) |
+| `masks_AI/*.nii.gz`, `masks_refined/*.nii.gz` | one binary mask per structure |
+| `measurements.csv`, `measurements.xlsx` | volumes, LV mass, methods sheet |
+| `quality_control.csv` | QC flags |
+| `landmarks.json` | landmark points (LPS and RAS), planes, status, confidence |
+| `provenance.json` | application/model versions, CT geometry, methods, refinement log, label legend |
+| `processing_log.txt` | processing log without patient identifiers |
+| `ct_HU.nii.gz` | optional CT volume (no DICOM header) |
+
+All NIfTI files share the CT's physical geometry and open correctly in 3D Slicer, ITK-SNAP, etc.
+
+## 10. Privacy
+
+Processing is local. Network access happens only when you validate a licence or download weights.
+TotalSegmentator's optional anonymous usage statistics are switched off by the application.
+
+## 11. Example anonymised test workflow
+
+1. Import a de-identified CTA folder; confirm the highlighted thin-slice gated series (e.g. 75 % phase).
+2. Load; scroll through the heart in all three planes; check W/L.
+3. Run *heartchambers_highres*; wait for *Segmentation loaded*.
+4. Check LV/RV/LA/RA/MYO in axial, coronal and sagittal; rotate the crosshair to a 4-chamber and short-axis view.
+5. Propose landmarks; validate the mitral and tricuspid planes; run the auxiliary model and propose PV/LAA/SVC/IVC
+   planes; apply refinement; compare raw vs refined volumes.
+6. Export and open `measurements.xlsx`.
+
+The same analysis can be run headless:
+`CardiacCTAWorkbench-cli.exe --analyze <folder> --out <folder> [--model ...] [--propose-landmarks]`.
