@@ -435,7 +435,7 @@ class MainWindow(QMainWindow):
         g2 = QGroupBox("2 · Inference device")
         f2 = QFormLayout(g2)
         self.device_combo = QComboBox()
-        self.device_combo.addItem("Auto (NVIDIA GPU if available)", "auto")
+        self.device_combo.addItem("GPU (CPU only if the GPU can't run it)", "auto")
         self.device_combo.addItem("CPU only", "cpu")
         self.device_combo.setCurrentIndex(max(0, self.device_combo.findData(self.settings.value("device", "auto"))))
         self.device_combo.currentIndexChanged.connect(lambda _i: self.settings.setValue("device", self.device_combo.currentData()))

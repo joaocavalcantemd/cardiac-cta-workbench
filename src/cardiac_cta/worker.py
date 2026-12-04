@@ -201,8 +201,8 @@ def cmd_run(args) -> int:
         try:
             _run(device)
         except Exception as exc:  # noqa: BLE001
-            # Small GPUs can run out of memory on the high-resolution model: fall back to the CPU once.
-            if device != "gpu" or not ("out of memory" in str(exc).lower() or "cuda" in str(exc).lower()):
+            # GPU first; if it cannot run the model (out of memory, driver or CUDA error), redo it on the CPU once.
+            if device != "gpu":
                 raise
             emit("stage", text=f"GPU failed ({type(exc).__name__}: {str(exc)[:120]}); retrying on the CPU")
             torch.cuda.empty_cache()
