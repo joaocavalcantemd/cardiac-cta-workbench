@@ -4,8 +4,10 @@
 param([string]$Repo = (Split-Path -Parent $PSScriptRoot))
 $ErrorActionPreference = "Stop"
 Set-Location $Repo
-$py = Join-Path $Repo ".venv\Scripts\python.exe"
-$pyw = Join-Path $Repo ".venv\Scripts\pythonw.exe"
+# Prefer the GPU (CUDA) environment when it exists; it falls back to the CPU by itself.
+$venv = if (Test-Path (Join-Path $Repo ".venv-gpu\Scripts\python.exe")) { ".venv-gpu" } else { ".venv" }
+$py = Join-Path $Repo "$venv\Scripts\python.exe"
+$pyw = Join-Path $Repo "$venv\Scripts\pythonw.exe"
 if (-not (Test-Path $py)) { $py = "python"; $pyw = "pythonw" }
 
 $before = (git rev-parse HEAD).Trim()
@@ -21,5 +23,5 @@ if ($before -ne $after) {
     }
 }
 $short = $after.Substring(0, 7)
-Write-Host "Starting Cardiac CTA Workbench from source at $short"
+Write-Host "Starting Cardiac CTA Workbench from source at $short ($venv)"
 Start-Process -FilePath $pyw -ArgumentList "-m", "cardiac_cta" -WorkingDirectory $Repo

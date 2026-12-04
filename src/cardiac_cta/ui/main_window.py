@@ -128,11 +128,13 @@ class SegmentationProgress(QWidget):
         self.bar_start = 0.0
         self.bar_lo, self.bar_hi = self.PREP_END, self.PRED_END
         self.stage_text = ""
+        self.model_device = ""
         self.remaining_s: float | None = None
         self.setVisible(False)
 
     def start(self, model: str, n: int, m: int) -> None:
         self.model, self.n, self.m = model, n, m
+        self.model_device = ""
         self.t0 = time.time()
         self.bar_idx = 0
         self.last_done = -1
@@ -188,7 +190,8 @@ class SegmentationProgress(QWidget):
             r = int(self.remaining_s)
             eta = f" · this step ~{r // 60}:{r % 60:02d} left"
         self.label.setToolTip(self.label.text())
-        self.label.setText(f"AI segmentation {self.n}/{self.m} · {self.model} · {self.stage_text} · {el // 60}:{el % 60:02d} elapsed{eta}")
+        dev = f" [{self.model_device}]" if self.model_device else ""
+        self.label.setText(f"AI segmentation {self.n}/{self.m} · {self.model}{dev} · {self.stage_text} · {el // 60}:{el % 60:02d} elapsed{eta}")
 
 
 class MainWindow(QMainWindow):
@@ -428,13 +431,22 @@ class MainWindow(QMainWindow):
         f1.addLayout(row)
         lay.addWidget(g1)
 
-        g2 = QGroupBox("2 · CPU inference")
+        g2 = QGroupBox("2 · Inference device")
         f2 = QFormLayout(g2)
+        self.device_combo = QComboBox()
+        self.device_combo.addItem("Auto (NVIDIA GPU if available)", "auto")
+        self.device_combo.addItem("CPU only", "cpu")
+        self.device_combo.setCurrentIndex(max(0, self.device_combo.findData(self.settings.value("device", "auto"))))
+        self.device_combo.currentIndexChanged.connect(lambda _i: self.settings.setValue("device", self.device_combo.currentData()))
+        f2.addRow("Device:", self.device_combo)
         self.threads_spin = QSpinBox()
         self.threads_spin.setRange(1, max(1, os.cpu_count() or 1))
         self.threads_spin.setValue(max(1, (os.cpu_count() or 2) - 1))
         f2.addRow("CPU threads:", self.threads_spin)
-        cpu_note = QLabel("<small>Inference runs on the CPU in a separate process. Expect several minutes per study.</small>")
+        cpu_note = QLabel(
+            "<small>Inference runs in a separate process. CPU: several minutes per phase; NVIDIA GPU (CUDA build): "
+            "well under a minute. Out of GPU memory falls back to the CPU automatically.</small>"
+        )
         cpu_note.setWordWrap(True)
         f2.addRow(cpu_note)
         lay.addWidget(g2)
@@ -845,7 +857,7 @@ class MainWindow(QMainWindow):
         if not self.auto_chain:
             if self.session.ai is not None:
                 self.results_dock.raise_()
-                self.propose_landmarks()
+                self.propose_landmarks(then_refine=True)
             return
         model_id = self.auto_chain.pop(0)
         self.run_segmentation(MODELS_BY_ID[model_id])
@@ -943,6 +955,9 @@ class MainWindow(QMainWindow):
                 self.run_progress.setRange(0, 0)
         elif kind == "versions":
             self.versions = {k: v for k, v in ev.items() if k != "event"}
+            if self.worker_kind == "run":
+                dev = "GPU · " + str(ev.get("gpu")) if ev.get("device") == "gpu" else "CPU"
+                self.seg_progress.model_device = dev
             self.run_log.appendPlainText("Versions: " + ", ".join(f"{k} {v}" for k, v in self.versions.items()))
         elif kind == "error":
             self.run_log.appendPlainText("ERROR: " + ev.get("text", ""))
@@ -1031,6 +1046,8 @@ class MainWindow(QMainWindow):
                     str(run_dir / "model_output.nii.gz"),
                     "--threads",
                     str(self.threads_spin.value()),
+                    "--device",
+                    self.device_combo.currentData(),
                 ),
             )
 
@@ -1044,7 +1061,7 @@ class MainWindow(QMainWindow):
             "versions": self.versions,
             "inference_seconds": round(elapsed, 1),
             "threads": self.threads_spin.value(),
-            "device": "cpu",
+            "device": self.versions.get("device", "cpu"),
             "run_folder": str(self.run_dir),
         }
         write_run_manifest(self.run_dir, {"model": spec.id, "task": spec.task, **prov, "ct_geometry": ct.geometry_dict()})
@@ -1185,7 +1202,7 @@ class MainWindow(QMainWindow):
     def _toggle_edit(self, on: bool) -> None:
         self.state.edit_landmarks = on
 
-    def propose_landmarks(self) -> None:
+    def propose_landmarks(self, then_refine: bool = False) -> None:
         if self.session.ai is None:
             QMessageBox.information(self, APPLICATION_NAME, "Run or load an AI chamber segmentation first.")
             return
@@ -1204,6 +1221,8 @@ class MainWindow(QMainWindow):
                 msg += " Not found (place manually): " + ", ".join(missing) + "."
             self._status(msg, busy=False)
             self.seg_progress.note(msg)
+            if then_refine:
+                self.apply_refinement(auto=True)
 
         self._run_task(Task(job), done)
 
@@ -1284,12 +1303,20 @@ class MainWindow(QMainWindow):
                 return
             self._sync_landmarks()
 
-    def apply_refinement(self) -> None:
+    def apply_refinement(self, auto: bool = False) -> None:
+        """Landmark planes (and, if available, the vessel/appendage labels) limit the chamber masks.
+
+        ``auto`` (after an automatic run): no confirmation; uses the auto-proposed planes and subtracts the auxiliary
+        labels when that model ran. The result is labelled as refined from unvalidated proposals until reviewed.
+        """
         if self.session.ai is None:
-            QMessageBox.information(self, APPLICATION_NAME, "An AI chamber segmentation is required.")
+            if not auto:
+                QMessageBox.information(self, APPLICATION_NAME, "An AI chamber segmentation is required.")
             return
         unvalidated = [lm.title for lm in self.session.landmarks if lm.enabled and lm.status != STATUS_VALIDATED]
-        if unvalidated:
+        if auto:
+            self.subtract_aux_check.setChecked(self.session.auxiliary is not None)
+        elif unvalidated:
             ans = QMessageBox.question(
                 self,
                 APPLICATION_NAME,
@@ -1317,7 +1344,10 @@ class MainWindow(QMainWindow):
             self.overlay_combo.setCurrentText(OVERLAY_REFINED)
             self._update_overlay()
             self._update_results()
-            self._status("Refined mask created. Raw AI masks are unchanged.", busy=False)
+            note = " (from auto-proposed planes: review them in the Landmarks tab)" if auto and unvalidated else ""
+            self._status("Refined mask created" + note + ". Raw AI masks are unchanged.", busy=False)
+            self.seg_progress.note("Done: AI masks, landmarks and refined volumes ready" + note)
+            self.results_dock.raise_()
 
         self._run_task(Task(job), done)
 

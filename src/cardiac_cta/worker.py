@@ -167,27 +167,47 @@ def cmd_run(args) -> int:
 
     threads = args.threads or max(1, (os.cpu_count() or 2) - 1)
     torch.set_num_threads(threads)
-    emit("versions", **_versions(), threads=threads)
+    requested = (args.device or os.environ.get("CARDIAC_CTA_DEVICE") or "auto").lower()
+    gpu_ok = bool(torch.cuda.is_available())
+    device = "gpu" if requested in ("auto", "gpu", "cuda") and gpu_ok else "cpu"
+    gpu_name = torch.cuda.get_device_name(0) if gpu_ok else None
+    emit("versions", **_versions(), threads=threads, device=device, gpu=gpu_name)
+    if requested in ("gpu", "cuda") and not gpu_ok:
+        emit("stage", text="GPU requested but CUDA is not available in this installation; using the CPU")
 
     from totalsegmentator.python_api import totalsegmentator
 
     in_path, out_path = Path(args.input), Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    emit("stage", text=f"Running {spec.task} on CPU with {threads} threads")
-    start = time.time()
-    try:
+
+    def _run(dev: str) -> None:
+        where = f"GPU ({gpu_name})" if dev == "gpu" else f"CPU with {threads} threads"
+        emit("stage", text=f"Running {spec.task} on {where}")
         totalsegmentator(
             in_path,
             out_path,
             ml=True,
             task=spec.task,
             roi_subset=list(spec.roi_subset) if spec.roi_subset else None,
-            device="cpu",
+            device=dev,
             nr_thr_resamp=1,
             nr_thr_saving=1,
             quiet=False,
             verbose=False,
         )
+
+    start = time.time()
+    try:
+        try:
+            _run(device)
+        except Exception as exc:  # noqa: BLE001
+            # Small GPUs can run out of memory on the high-resolution model: fall back to the CPU once.
+            if device != "gpu" or not ("out of memory" in str(exc).lower() or "cuda" in str(exc).lower()):
+                raise
+            emit("stage", text=f"GPU failed ({type(exc).__name__}: {str(exc)[:120]}); retrying on the CPU")
+            torch.cuda.empty_cache()
+            device = "cpu"
+            _run("cpu")
     except SystemExit as exc:
         emit("error", text=f"TotalSegmentator stopped (exit {exc.code}); see the log for details.")
         return EXIT_LICENSE if spec.requires_license else EXIT_FAIL
@@ -198,7 +218,8 @@ def cmd_run(args) -> int:
     if not out_path.exists():
         emit("error", text="TotalSegmentator finished without writing an output file.")
         return EXIT_FAIL
-    emit("done", text=f"Inference finished in {time.time() - start:.0f} s", seconds=round(time.time() - start, 1))
+    emit("done", text=f"Inference finished in {time.time() - start:.0f} s on {device.upper()}",
+         seconds=round(time.time() - start, 1), device=device)
     return EXIT_OK
 
 
@@ -215,6 +236,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--input", required=True)
     p.add_argument("--output", required=True)
     p.add_argument("--threads", type=int, default=0)
+    p.add_argument("--device", default=None, choices=["auto", "gpu", "cpu"], help="auto = GPU when CUDA is available")
     return parser
 
 

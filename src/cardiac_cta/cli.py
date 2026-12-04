@@ -37,8 +37,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--series-number", type=int, default=None)
     p.add_argument("--phase", default=None, help='phase label with --series-number, e.g. "75%% R-R"')
     p.add_argument("--threads", type=int, default=0)
+    p.add_argument("--device", default="auto", choices=["auto", "gpu", "cpu"])
     p.add_argument("--list-series", action="store_true", help="only list detected series")
     p.add_argument("--propose-landmarks", action="store_true")
+    p.add_argument("--all-phases", action="store_true", help="4D: segment every phase of --series-number (resumable)")
+    p.add_argument("--phases", default=None, help='4D: only these %% R-R values, e.g. "0,10,20" (default: all)')
     return p
 
 
@@ -53,6 +56,8 @@ def main(argv: list[str]) -> int:
               f"{'; '.join(s.reasons)[:120]}")
     if args.list_series:
         return 0
+    if args.all_phases:
+        return run_all_phases(args, series)
     chosen = None
     if args.series_key:
         chosen = next((s for s in series if s.key == args.series_key), None)
@@ -83,6 +88,7 @@ def main(argv: list[str]) -> int:
     cmd = totalseg.worker_command("run", "--model", spec.id, "--input", str(ct_path), "--output", str(out_path))
     if args.threads:
         cmd += ["--threads", str(args.threads)]
+    cmd += ["--device", args.device]
     t1 = time.time()
     proc = subprocess.run(cmd, env=totalseg.worker_environment(args.threads or None), capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
@@ -121,6 +127,80 @@ def main(argv: list[str]) -> int:
     }
     Path(args.out, "analysis_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps({k: v for k, v in summary.items() if k not in ("landmarks", "files")}, indent=2))
+    return 0
+
+
+def _run_worker(ct_image: sitk.Image, run_dir: Path, spec, threads: int, device: str):
+    ct_path = run_dir / "ct.nii.gz"
+    sitk.WriteImage(ct_image, str(ct_path), useCompression=True)
+    out_path = run_dir / "model_output.nii.gz"
+    cmd = totalseg.worker_command("run", "--model", spec.id, "--input", str(ct_path), "--output", str(out_path),
+                                  "--device", device)
+    if threads:
+        cmd += ["--threads", str(threads)]
+    t1 = time.time()
+    proc = subprocess.run(cmd, env=totalseg.worker_environment(threads or None), capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+    (run_dir / "worker.log").write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
+    events = [json.loads(line[8:]) for line in proc.stdout.splitlines() if line.startswith("@@EVENT ")]
+    ct_path.unlink(missing_ok=True)  # the CT can be re-read from DICOM; keep the run folder small
+    return proc.returncode, out_path, time.time() - t1, events
+
+
+def run_all_phases(args, series) -> int:
+    """Segment each phase of one multiphase series, refine with annular planes, then compute LV/RV function."""
+    from cardiac_cta import fourd
+
+    groups = fourd.multiphase_groups(series)
+    group = next((g for g in groups.values() if g[0].series_number == args.series_number), None)
+    if group is None:
+        print("No multiphase series with that number.")
+        return 2
+    wanted = None if not args.phases else {float(x) for x in args.phases.split(",")}
+    spec = MODELS_BY_ID[args.model]
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    results: list = []
+    for info in group:
+        pct = fourd.phase_percent(info.phase_label)
+        pr = fourd.PhaseResult(label=info.phase_label, percent=pct)
+        results.append(pr)
+        if wanted is not None and pct not in wanted:
+            pr.status = "skipped"
+            continue
+        pdir = out / f"phase_{(pct if pct is not None else len(results)):05.1f}".replace(".", "_")
+        pdir.mkdir(exist_ok=True)
+        cached = pdir / "phase_result.json"
+        if cached.exists():
+            results[-1] = fourd.PhaseResult(**json.loads(cached.read_text(encoding="utf-8")))
+            print(f"{info.phase_label}: cached")
+            continue
+        t0 = time.time()
+        vol = load_series(info)
+        code, out_path, seconds, events = _run_worker(vol.image, pdir, spec, args.threads, args.device)
+        done = next((e for e in events if e.get("event") == "done"), {})
+        if code != 0 or not out_path.exists():
+            pr.status, pr.message = "failed", next((e.get("text") for e in events if e.get("event") == "error"), f"exit {code}")
+            print(f"{info.phase_label}: FAILED {pr.message}")
+            continue
+        ai, refined, landmarks, _steps = fourd.postprocess_phase(out_path, vol.image, spec, {"inference_seconds": round(seconds, 1)})
+        fourd.fill_phase_result(pr, ai, refined, landmarks)
+        pr.seconds = round(seconds, 1)
+        pr.run_dir = str(pdir)
+        pr.message = f"device {done.get('device', '?')}; total {time.time() - t0:.0f} s"
+        sitk.WriteImage(refined.labels, str(pdir / "segmentation_refined_labels.nii.gz"), useCompression=True)
+        cached.write_text(json.dumps(fourd.asdict(pr), indent=2), encoding="utf-8")
+        print(f"{info.phase_label}: LV {pr.volumes.get('LV')} RV {pr.volumes.get('RV')} mL "
+              f"({pr.seconds:.0f} s inference, {pr.message})", flush=True)
+    functions = {k: fourd.ventricular_function(results, k) for k in fourd.VENTRICLES}
+    ok, why = fourd.coverage_check(results)
+    fourd.save_fourd(out, results, functions, {"series": group[0].display_name(), "model": spec.id})
+    for k, f in functions.items():
+        if ok and f.ef is not None:
+            print(f"{k}: ED {results[f.ed_index].label} {f.edv:.1f} mL, ES {results[f.es_index].label} {f.esv:.1f} mL, "
+                  f"SV {f.sv:.1f} mL, EF {f.ef:.1f}%")
+        else:
+            print(f"{k}: function not reported: {why}")
     return 0
 
 

@@ -1,0 +1,120 @@
+"""Multiphase (4D) logic: phase grouping, ED/ES selection, function and coverage rules."""
+
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from cardiac_cta import fourd
+
+
+def _cycle(n=10, edv=150.0, esv=60.0, es_at=3, shift=0.0):
+    """Smooth synthetic volume curve with the minimum at index es_at."""
+    pct = [100.0 * i / n for i in range(n)]
+    vols = []
+    for i in range(n):
+        phase = 2 * np.pi * ((i - es_at) / n)
+        vols.append(esv + (edv - esv) * (1 - np.cos(phase)) / 2 + shift)
+    return pct, vols
+
+
+def _phases(n=10, lv_es=3, rv_es=4):
+    pct, lv = _cycle(n, 150, 60, lv_es)
+    _, rv = _cycle(n, 170, 80, rv_es)
+    out = []
+    for i in range(n):
+        out.append(fourd.PhaseResult(label=f"{pct[i]:g}% R-R", percent=pct[i], status="done",
+                                     volumes={"LV": lv[i], "RV": rv[i], "LA": 80.0, "RA": 70.0, "MYO": 140.0}))
+    return out
+
+
+def test_ed_es_picked_per_ventricle_and_function():
+    ph = _phases(lv_es=3, rv_es=4)
+    lv = fourd.ventricular_function(ph, "LV")
+    rv = fourd.ventricular_function(ph, "RV")
+    assert lv.es_index == 3 and rv.es_index == 4  # different ES phase for each ventricle
+    assert lv.ed_index == 8 and rv.ed_index == 9
+    assert lv.edv == pytest.approx(150.0) and lv.esv == pytest.approx(60.0)
+    assert lv.sv == pytest.approx(90.0) and lv.ef == pytest.approx(60.0)
+    assert rv.ef == pytest.approx(100 * 90 / 170)
+    assert not lv.adjusted
+
+
+def test_user_adjusted_phases_are_used_and_flagged():
+    ph = _phases()
+    f = fourd.ventricular_function(ph, "LV", ed=0, es=2)
+    assert f.ed_index == 0 and f.es_index == 2 and f.adjusted
+    assert f.edv == pytest.approx(ph[0].volumes["LV"]) and f.esv == pytest.approx(ph[2].volumes["LV"])
+
+
+def test_no_function_without_cycle_coverage():
+    ph = _phases()
+    for p in ph[4:]:
+        p.status = "pending"  # only 0..30 % analysed
+    ok, why = fourd.coverage_check(ph)
+    assert not ok and "phase" in why
+    f = fourd.ventricular_function(ph, "LV")
+    assert f.ef is None and f.edv is None  # ED/ES indices may be proposed, but no EF
+    single = [fourd.PhaseResult(label="75% R-R", percent=75.0, status="done", volumes={"LV": 120.0})]
+    assert fourd.ventricular_function(single, "LV").ef is None  # never from one phase
+
+
+def test_narrow_span_is_rejected():
+    ph = [fourd.PhaseResult(label=f"{p}%", percent=float(p), status="done", volumes={"LV": 100.0 + p})
+          for p in (30, 35, 40, 45, 50, 55)]
+    ok, why = fourd.coverage_check(ph)
+    assert not ok and "span" in why
+
+
+def test_grouping_and_default_selection():
+    def info(uid, label, loadable=True):
+        return SimpleNamespace(series_uid=uid, phase_label=label, is_loadable=loadable, series_number=12)
+
+    series = [info("A", f"{p}% R-R") for p in (95, 0, 5, 10, 50, 20, 30, 40, 60, 70, 80, 90)]
+    series += [info("B", None), info("C", "10% R-R"), info("C", "20% R-R")]
+    groups = fourd.multiphase_groups(series)
+    assert list(groups) == ["A"]
+    pct = [fourd.phase_percent(s.phase_label) for s in groups["A"]]
+    assert pct == sorted(pct) and pct[0] == 0.0
+    sel = fourd.default_phase_selection(pct)
+    assert [pct[i] for i in sel] == [0, 10, 20, 30, 40, 50, 60, 70, 80, 90]
+    # ED at 0 % (wraps around to 95 %), ES at 30 %: the unanalysed neighbours of 0 % are 95 % and 5 %
+    extra = fourd.neighbours_of_extremes(pct, sel, {sel[0]: 150.0, sel[3]: 50.0})
+    assert {pct[i] for i in extra} == {95.0, 5.0}
+
+
+def test_save_and_reload(tmp_path):
+    ph = _phases()
+    fns = {k: fourd.ventricular_function(ph, k) for k in fourd.VENTRICLES}
+    written = fourd.save_fourd(tmp_path, ph, fns, {"series": "test"})
+    assert {"phase_volumes.csv", "ventricular_function.csv", "function_4d.xlsx", "fourd_results.json"} <= set(written)
+    data = json.loads((tmp_path / "fourd_results.json").read_text())
+    assert data["coverage_ok"] and data["function"]["LV"]["ef"] == pytest.approx(60.0)
+    loaded, _ = fourd.load_fourd(tmp_path / "fourd_results.json")
+    assert len(loaded) == len(ph) and loaded[3].volumes["LV"] == pytest.approx(ph[3].volumes["LV"])
+
+
+def test_postprocess_phase_refines_with_annulus_planes(tmp_path):
+    """A phantom LV/LA/AO label image written as model output goes through the same path as a real phase."""
+    import SimpleITK as sitk
+
+    from cardiac_cta.segmentation.models import HEARTCHAMBERS_HIGHRES
+
+    n = 48
+    ct = sitk.Image(n, n, n, sitk.sitkInt16)
+    ct.SetSpacing((1.5, 1.5, 1.5))
+    z, y, x = np.mgrid[:n, :n, :n]
+    model = np.zeros((n, n, n), np.uint8)
+    inv = {v: k for k, v in HEARTCHAMBERS_HIGHRES.label_map.items()}
+    model[(x - 24) ** 2 + (y - 24) ** 2 + (z - 16) ** 2 < 100] = inv["LV"]
+    model[(x - 24) ** 2 + (y - 24) ** 2 + (z - 31) ** 2 < 49] = inv["LA"]
+    out = sitk.GetImageFromArray(model)
+    out.CopyInformation(ct)
+    path = tmp_path / "model_output.nii.gz"
+    sitk.WriteImage(out, str(path))
+    ai, refined, landmarks, steps = fourd.postprocess_phase(path, ct, HEARTCHAMBERS_HIGHRES)
+    pr = fourd.fill_phase_result(fourd.PhaseResult(label="40% R-R", percent=40.0), ai, refined, landmarks)
+    assert pr.status == "done"
+    assert any(lm.kind == "mitral" for lm in landmarks)
+    assert pr.volumes["LV"] <= pr.volumes_raw["LV"] and pr.volumes["LV"] > 0
