@@ -110,8 +110,10 @@ def build_cine(
                 size=(box[2].stop - box[2].start, box[1].stop - box[1].start, box[0].stop - box[0].start),
                 exact=exact,
             )
-        ct_c = np.ascontiguousarray(ct_arr[box], dtype=np.int16)
-        lab_c = np.ascontiguousarray(lab_arr[box]).astype(np.uint8)
+        # Always copy: when the crop covers the whole volume, slicing alone returns a view of SimpleITK's buffer,
+        # which is freed below (that crashed the app when the heart filled the field of view).
+        ct_c = np.array(ct_arr[box], dtype=np.int16, order="C", copy=True)
+        lab_c = np.array(lab_arr[box], dtype=np.uint8, order="C", copy=True)
         frame = CineFrame(idx, label, ct_c, lab_c)
         if surfaces is not None:
             try:

@@ -149,6 +149,15 @@ def test_build_cine_crops_to_heart_and_aligns_phases(tmp_path):
     assert np.allclose(c.grid.origin, (-20 + 11, -15 + 6, 0 + 2 * 6))
     assert all(f.ct.shape == f.labels.shape == (8, 18, 18) for f in c.frames)
     assert c.frames[2].ct[0, 0, 0] == 200 and c.frames[2].labels.sum() == c.frames[0].labels.sum()
+    # heart filling the whole field of view (nothing to crop): frames must own their memory, not view SimpleITK's
+    full = build_cine(items, lambda info: cts[info], margin_mm=500)
+    assert full.grid.size == (40, 30, 20)
+    for f in full.frames:
+        assert f.ct.flags.owndata and f.labels.flags.owndata
+    import gc
+
+    gc.collect()
+    assert int(full.frames[1].ct.sum()) == 100 * full.frames[1].ct.size
 
 
 def test_fourd_panel_runs_all_phases_with_stub_worker(qapp, tmp_path, monkeypatch):
