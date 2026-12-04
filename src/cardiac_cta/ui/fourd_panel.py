@@ -442,6 +442,10 @@ class FourDPanel(QWidget):
         if self.host.worker is not None and self.host.worker.is_running():
             QMessageBox.warning(self, "4D", "A segmentation is already running. Wait for it or cancel it first.")
             return
+        if self.host.studies.batch.is_running():
+            QMessageBox.information(self, "4D", "Batch analysis is using the GPU. Add this study to the batch "
+                                                "(Studies page), or segment it when the batch has finished.")
+            return
         spec = HEARTCHAMBERS_HIGHRES
         if totalseg.availability(spec).state(spec) != totalseg.ModelState.READY:
             QMessageBox.information(self, "4D", "The chamber model is not ready: enter the licence and install the weights in the Segmentation tab.")

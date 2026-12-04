@@ -315,10 +315,6 @@ class MainWindow(QMainWindow):
         save.setToolTip("Save session: masks, valve planes, volumes and 4D choices to reopen and edit later (Ctrl+Shift+S)")
         save.clicked.connect(lambda: self.save_session(edited=True))
         bar.addWidget(save)
-        close = QPushButton("Close")
-        close.setToolTip("Close the study (it is saved first) and return to the study list (Ctrl+W)")
-        close.clicked.connect(self.close_study)
-        bar.addWidget(close)
         video = QPushButton("Video…")
         video.setToolTip("Save the 4D cine as MP4 or AVI: one view (axial, sagittal, coronal, 3D) or all four together")
         video.clicked.connect(self.save_video)
@@ -327,6 +323,18 @@ class MainWindow(QMainWindow):
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             combo.setFixedWidth(width)
         bar.addStretch(1)
+        # Big X at the top right: save and close the study, back to the study list
+        close = QPushButton("✕")
+        close.setToolTip("Close the study (it is saved first) and return to the study list (Ctrl+W)")
+        close.setFixedSize(40, 30)
+        close.setStyleSheet(
+            "QPushButton{font-size:20px; font-weight:bold; color:#e8e8e8; background:#5a2a2a; border:1px solid #7a3a3a;"
+            " border-radius:4px; padding:0}"
+            "QPushButton:hover{background:#c0392b; color:white}"
+        )
+        close.clicked.connect(self.close_study)
+        self.close_button = close
+        bar.addWidget(close)
         layout.addLayout(bar)
         self.view_grid_host.setToolTip("")
         layout.addWidget(self.view_grid_host, 1)
@@ -695,19 +703,31 @@ class MainWindow(QMainWindow):
 
     def close_study(self) -> None:
         """Save, unload the study (views, masks, 4D panel, cine memory) and go back to the study list."""
+        study_uid = self.series[0].study_uid if self.series else None
+        if not self.unload_study():
+            return
+        self.show_page("studies")
+        if study_uid:
+            self.studies.select_study(study_uid)
+        self._status("Study closed.", busy=False)
+
+    def unload_study(self) -> bool:
+        """Save and unload whatever study is open (one study at a time in the viewer). False if the user declines."""
+        if not self.series and self.state.volume is None:
+            return True
         busy = (self.worker is not None and self.worker.is_running()) or self.fourd.is_running()
         if busy:
             ans = QMessageBox.question(
                 self, APPLICATION_NAME,
-                "A segmentation is running. Stop it and close the study?\n\nPhases already finished are kept.",
+                "A segmentation is running for the open study. Stop it and close that study?\n\n"
+                "Phases already finished are kept; to segment several studies one after another use Batch.",
             )
             if ans != QMessageBox.Yes:
-                return
+                return False
             if self.fourd.is_running():
                 self.fourd.stop()
             if self.worker is not None and self.worker.is_running():
                 self.cancel_worker()
-        study_uid = self.series[0].study_uid if self.series else None
         # keep the work: single-phase session or the 4D session (both are also saved after each change)
         if self.session.ai is not None and self.current_fourd_run is None and self.current_info is not None:
             try:
@@ -736,10 +756,7 @@ class MainWindow(QMainWindow):
         import gc
 
         gc.collect()
-        self.show_page("studies")
-        if study_uid:
-            self.studies.select_study(study_uid)
-        self._status("Study closed.", busy=False)
+        return True
 
     def save_video(self) -> None:
         from cardiac_cta.ui.video_export import save_video_dialog
@@ -776,6 +793,8 @@ class MainWindow(QMainWindow):
         if not path.exists():
             QMessageBox.warning(self, APPLICATION_NAME, f"The study folder is not available:\n{path}\n\n"
                                 "(Drive disconnected or folder moved? Import it again.)")
+            return
+        if not self.unload_study():  # one study at a time: the previous one is saved and closed first
             return
         if isinstance(action, session_store.SessionRecord):
             rec = action
@@ -1006,17 +1025,20 @@ class MainWindow(QMainWindow):
         self.cursor_label.setToolTip(f"LPS ({lps[0]:.1f}, {lps[1]:.1f}, {lps[2]:.1f}) mm")
 
     # ------------------------------------------------------------------ import
+    def _ready_for_new_study(self) -> bool:
+        return self.unload_study()
+
     def import_folder(self) -> None:
         start = str(self.settings.value("last_dir", str(Path.home())))
         path = QFileDialog.getExistingDirectory(self, "Select DICOM folder", start)
-        if path:
+        if path and self._ready_for_new_study():
             self.settings.setValue("last_dir", path)
             self.scan(Path(path))
 
     def import_zip(self) -> None:
         start = str(self.settings.value("last_dir", str(Path.home())))
         path, _ = QFileDialog.getOpenFileName(self, "Select ZIP archive with DICOM files", start, "ZIP archives (*.zip)")
-        if path:
+        if path and self._ready_for_new_study():
             self.settings.setValue("last_dir", str(Path(path).parent))
             self.scan(Path(path))
 
@@ -1337,6 +1359,11 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ inference
     def run_segmentation(self, spec: ModelSpec | None = None) -> None:
+        if self.studies.batch.is_running():
+            self.auto_chain = []
+            self._status("Batch analysis is using the GPU: segmentation of this series was not started. "
+                         "Add the study to the batch, or run it when the batch has finished.", busy=False)
+            return
         if self.session.ct is None:
             QMessageBox.information(self, APPLICATION_NAME, "Load a CT series first.")
             return
