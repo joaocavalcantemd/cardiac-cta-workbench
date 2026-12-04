@@ -130,7 +130,11 @@ class VolumeCurve(QWidget):
                 qp.setBrush(CURVE_COLORS[k])
                 qp.drawEllipse(pt, 5, 5)
                 qp.setPen(CURVE_COLORS[k])
-                qp.drawText(QRectF(pt.x() - 30, pt.y() - (20 if tag == "ED" else -6), 60, 14), Qt.AlignCenter, f"{k} {tag}")
+                # LV labels to the left of the point, RV to the right, so neighbouring markers do not overlap
+                dx = -64 if k == "LV" else 6
+                dy = -18 if tag == "ED" else 4
+                align = (Qt.AlignRight if k == "LV" else Qt.AlignLeft) | Qt.AlignVCenter
+                qp.drawText(QRectF(pt.x() + dx, pt.y() + dy, 58, 14), align, f"{k} {tag}")
         # legend
         lx = plot.right() - 150
         for j, k in enumerate(fourd.CURVE_KEYS):
@@ -233,11 +237,15 @@ class FourDPanel(QWidget):
         lay.addWidget(self.function_label)
 
         self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(["Phase", "Status", "LV", "RV", "LA", "RA", "MYO"])
+        self.table.setHorizontalHeaderLabels(["Phase", "ED/ES", "LV", "RV", "LA", "RA", "MYO"])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.Stretch)
+        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hh.setMinimumSectionSize(30)
         self.table.cellDoubleClicked.connect(lambda r, _c: self.view_phase(r))
         lay.addWidget(self.table, 2)
         row = QHBoxLayout()
@@ -259,7 +267,6 @@ class FourDPanel(QWidget):
             self.series_combo.addItem(f"#{s.series_number} {s.description} ({len(phases)} phases)", uid)
         self.series_combo.blockSignals(False)
         if self.groups:
-            self.status.setText(f"{len(self.groups)} multiphase series found. Choose one and press Segment phases.")
             self._series_changed()
         else:
             self.status.setText("No multiphase series in this study (a series with at least 3 phases is needed).")
@@ -283,6 +290,14 @@ class FourDPanel(QWidget):
                     pass
             self.phases.append(pr)
         self._manual = {k: (None, None) for k in fourd.VENTRICLES}
+        n_done = sum(p.status == "done" for p in self.phases)
+        if n_done:
+            self.status.setText(f"{n_done} of {len(self.phases)} phases already segmented (saved results loaded). "
+                                "Segment phases only runs the ones that are missing.")
+            if n_done == len(self.phases):
+                self.progress.setValue(100)
+        else:
+            self.status.setText("Choose the phases and press Segment phases.")
         self._refresh()
 
     def _phase_dir(self, pr: fourd.PhaseResult, idx: int) -> Path:
@@ -478,10 +493,15 @@ class FourDPanel(QWidget):
                 if idx is not None:
                     marks.setdefault(idx, []).append(f"{k} {tag}")
         for r, p in enumerate(self.phases):
-            status = p.status + (f" · {', '.join(marks[r])}" if r in marks else "")
-            vals = [p.label, status] + [("" if p.volumes.get(k) is None else f"{p.volumes[k]:.1f}") for k in fourd.VOLUME_KEYS]
+            label = p.label.replace(" R-R", "")
+            mark = ", ".join(marks.get(r, [])) if p.status == "done" else p.status
+            vals = [label, mark] + [("" if p.volumes.get(k) is None else f"{p.volumes[k]:.0f}") for k in fourd.VOLUME_KEYS]
             for c, v in enumerate(vals):
                 item = QTableWidgetItem(v)
+                if c >= 2:
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    if p.volumes.get(fourd.VOLUME_KEYS[c - 2]) is not None:
+                        item.setToolTip(f"{p.volumes[fourd.VOLUME_KEYS[c - 2]]:.1f} mL")
                 if p.status == "failed":
                     item.setToolTip(p.message)
                     item.setForeground(QColor(220, 90, 90))
