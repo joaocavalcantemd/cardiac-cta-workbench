@@ -54,7 +54,7 @@ three large panels). The window opens maximized and always fits the screen.
 | Zoom | Ctrl + wheel |
 | Pan | middle drag or Ctrl + left drag |
 | Window / level | right drag (horizontal = width, vertical = level) or *Window preset* |
-| Reset zoom/pan · reset rotation | R · O (or the toolbar buttons) |
+| Reset zoom/pan · reset rotation · centre crosshair | R · O · C (or *Fit*, *Reset rotation*, *View* menu) |
 
 Double-oblique MPR: dragging a handle in one view rotates the **other two** planes about that view's normal through
 the crosshair point. The view you are dragging in does not rotate; only its crosshair lines turn. The three planes

@@ -107,9 +107,13 @@ class SegmentationProgress(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         self.label = QLabel("")
+        # Long stage text must never widen the window: let the label shrink (text is clipped, full text in tooltip).
+        self.label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.label.setMinimumWidth(80)
         self.bar = QProgressBar()
         self.bar.setRange(0, 100)
-        self.bar.setMinimumWidth(260)
+        self.bar.setMinimumWidth(120)
+        self.bar.setMaximumWidth(220)
         self.bar.setTextVisible(True)
         self.bar.setFormat("%p%")
         lay.addWidget(self.label)
@@ -183,6 +187,7 @@ class SegmentationProgress(QWidget):
         if self.remaining_s is not None and self.remaining_s > 0:
             r = int(self.remaining_s)
             eta = f" · this step ~{r // 60}:{r % 60:02d} left"
+        self.label.setToolTip(self.label.text())
         self.label.setText(f"AI segmentation {self.n}/{self.m} · {self.model} · {self.stage_text} · {el // 60}:{el % 60:02d} elapsed{eta}")
 
 
@@ -211,6 +216,7 @@ class MainWindow(QMainWindow):
         self._build_results_dock()
         self._build_menus()
         self.status_label = QLabel("Ready. Import a DICOM folder or ZIP to begin.")
+        self.status_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.status_progress = QProgressBar()
         self.status_progress.setMaximumWidth(240)
         self.status_progress.setVisible(False)
@@ -285,7 +291,7 @@ class MainWindow(QMainWindow):
         self.wl_combo.setToolTip("Window / level preset (right-drag in a view to adjust)")
         self.wl_combo.currentTextChanged.connect(lambda t: self.state.set_window(*WL_PRESETS[t]))
         bar.addWidget(self.wl_combo)
-        reset = QPushButton("Fit views")
+        reset = QPushButton("Fit")
         reset.setToolTip("Reset zoom and pan in all views (key R)")
         reset.clicked.connect(lambda: [v.reset_view() for v in self.views.values()])
         bar.addWidget(reset)
@@ -293,10 +299,9 @@ class MainWindow(QMainWindow):
         orient.setToolTip("Return to standard axial / coronal / sagittal planes (key O)")
         orient.clicked.connect(lambda: self.state.reset_orientation())
         bar.addWidget(orient)
-        centre = QPushButton("Centre")
-        centre.setToolTip("Put the crosshair at the centre of the volume")
-        centre.clicked.connect(lambda: self.state.grid and self.state.set_cursor_lps(self.state.grid.center_lps()))
-        bar.addWidget(centre)
+        for combo, width in ((self.layout_combo, 105), (self.wl_combo, 160)):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setFixedWidth(width)
         bar.addStretch(1)
         layout.addLayout(bar)
         self.view_grid_host.setToolTip("")
@@ -375,7 +380,7 @@ class MainWindow(QMainWindow):
         self.load_button.clicked.connect(self.load_selected_series)
         lay.addWidget(self.load_button)
         dock.setWidget(w)
-        dock.setMinimumWidth(250)
+        dock.setMinimumWidth(220)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
         self.study_dock = dock
 
@@ -391,7 +396,7 @@ class MainWindow(QMainWindow):
             scroll.setWidget(page)
             tabs.addTab(scroll, title)
         dock.setWidget(tabs)
-        dock.setMinimumWidth(300)
+        dock.setMinimumWidth(270)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
         self.seg_dock = dock
         self.right_tabs = tabs
@@ -628,6 +633,11 @@ class MainWindow(QMainWindow):
         view_menu = self.menuBar().addMenu("&View")
         for dock in (self.study_dock, self.findChild(QDockWidget, "seg_dock"), self.results_dock):
             view_menu.addAction(dock.toggleViewAction())
+        view_menu.addSeparator()
+        act = QAction("Centre crosshair in volume", self)
+        act.setShortcut(QKeySequence("C"))
+        act.triggered.connect(lambda: self.state.grid and self.state.set_cursor_lps(self.state.grid.center_lps()))
+        view_menu.addAction(act)
         help_menu = self.menuBar().addMenu("&Help")
         act = QAction("User guide", self)
         act.triggered.connect(lambda: TextDialog("User guide", HELP_HTML, self).exec())

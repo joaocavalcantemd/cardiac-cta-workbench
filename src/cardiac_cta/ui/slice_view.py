@@ -72,7 +72,7 @@ class SliceView(QWidget):
         self._scroll_done = 0
         self._lut = np.array(lut_rgba(255), dtype=np.uint8)
         self._buffer: np.ndarray | None = None
-        self.setMinimumSize(220, 220)
+        self.setMinimumSize(160, 160)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)

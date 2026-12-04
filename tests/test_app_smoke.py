@@ -53,7 +53,8 @@ def test_window_fits_small_screen(qapp):
 
     win = MainWindow()
     # 1920 x 1080 at 125 % scaling leaves about 1536 x 816 logical pixels
-    assert win.minimumSizeHint().width() <= 1500
+    # Windows fonts render ~1.4x wider than the Linux test fonts; keep a wide margin below 1536.
+    assert win.minimumSizeHint().width() <= 1000
     assert win.minimumSizeHint().height() <= 780
     win.resize(1536, 790)
     win.show()

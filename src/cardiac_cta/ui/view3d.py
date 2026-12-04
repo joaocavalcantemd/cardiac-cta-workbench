@@ -12,7 +12,7 @@ import os
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QMenu, QSlider, QToolButton, QVBoxLayout, QWidget
 
 from cardiac_cta.labels import BY_CODE
 from cardiac_cta.logging_config import get_logger
@@ -124,28 +124,33 @@ class View3D(QWidget):
         lay.setSpacing(2)
         bar = QHBoxLayout()
         bar.setContentsMargins(2, 0, 2, 0)
-        self.show_vr = QCheckBox("CT volume")
+        self.show_vr = QCheckBox("CT")
+        self.show_vr.setToolTip("Show the CT volume rendering")
         self.show_vr.setChecked(True)
         self.show_vr.toggled.connect(self._visibility_changed)
         bar.addWidget(self.show_vr)
-        self.show_surf = QCheckBox("Segmentation")
+        self.show_surf = QCheckBox("Masks")
+        self.show_surf.setToolTip("Show the segmentation surfaces")
         self.show_surf.setChecked(True)
         self.show_surf.toggled.connect(self._visibility_changed)
         bar.addWidget(self.show_surf)
-        bar.addWidget(QLabel("HU"))
         self.threshold = QSlider(Qt.Horizontal)
         self.threshold.setRange(-200, 800)
         self.threshold.setValue(150)
         self.threshold.setMaximumWidth(110)
+        self.threshold.setMinimumWidth(40)
         self.threshold.setToolTip("Volume-rendering threshold (HU)")
         self.threshold.valueChanged.connect(self._threshold_changed)
         bar.addWidget(self.threshold)
-        for text, view in (("A", "A"), ("L", "L"), ("P", "P"), ("S", "S")):
-            b = QPushButton(text)
-            b.setToolTip({"A": "Anterior", "L": "Left", "P": "Posterior", "S": "Superior"}[view] + " view")
-            b.setFixedWidth(26)
-            b.clicked.connect(lambda _=False, v=view: self.set_camera(v))
-            bar.addWidget(b)
+        views = QToolButton()
+        views.setText("View")
+        views.setToolTip("Camera presets")
+        views.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(views)
+        for text, view in (("Anterior", "A"), ("Left", "L"), ("Posterior", "P"), ("Superior", "S")):
+            menu.addAction(text, lambda v=view: self.set_camera(v))
+        views.setMenu(menu)
+        bar.addWidget(views)
         bar.addStretch(1)
         lay.addLayout(bar)
         self.placeholder = QLabel("3D\nNo series loaded")
