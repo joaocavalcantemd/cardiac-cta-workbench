@@ -235,10 +235,11 @@ def summary_rows(phases: list[PhaseResult], functions: dict[str, VentricleFuncti
                 "SV_ml": None if f.sv is None else round(f.sv, 1),
                 "EF_percent": None if f.ef is None else round(f.ef, 1),
                 # LV mass (myocardial volume x 1.05 g/mL) at this ventricle's ED and ES phases, and over the cycle
-                "LV_mass_at_ED_g": _mass_at(phases, f.ed_index),
-                "LV_mass_at_ES_g": _mass_at(phases, f.es_index),
-                "LV_mass_mean_g": round(float(np.mean(masses)), 1) if masses else None,
-                "LV_mass_range_g": f"{min(masses):.1f}-{max(masses):.1f}" if masses else None,
+                # LV mass belongs to the LV row only (at the LV's ED / ES phases and over the cycle)
+                "LV_mass_at_ED_g": _mass_at(phases, f.ed_index) if k == "LV" else None,
+                "LV_mass_at_ES_g": _mass_at(phases, f.es_index) if k == "LV" else None,
+                "LV_mass_mean_g": (round(float(np.mean(masses)), 1) if masses else None) if k == "LV" else None,
+                "LV_mass_range_g": (f"{min(masses):.1f}-{max(masses):.1f}" if masses else None) if k == "LV" else None,
             }
         )
     return phase_rows, fn_rows

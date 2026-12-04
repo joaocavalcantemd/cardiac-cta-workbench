@@ -227,8 +227,8 @@ class FourDPanel(QWidget):
         self.curve = VolumeCurve()
         self.curve.phaseClicked.connect(self._curve_clicked)
         self.curve.setToolTip(about)
-        self.curve.setMinimumHeight(190)
-        lay.addWidget(self.curve, 3)
+        self.curve.setMinimumHeight(170)
+        lay.addWidget(self.curve, 2)
 
         sel = QFormLayout()
         self.ed_es: dict[str, tuple[QComboBox, QComboBox]] = {}
@@ -277,7 +277,7 @@ class FourDPanel(QWidget):
         lay.addWidget(self.status)
 
         self.table = QTableWidget(0, 8)
-        self.table.setHorizontalHeaderLabels(["Phase", "ED/ES", "LV", "RV", "LA", "RA", "MYO", "Mass g"])
+        self.table.setHorizontalHeaderLabels(["Phase", "ED/ES", "LV", "RV", "LA", "RA", "MYO", "Mass"])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -287,7 +287,9 @@ class FourDPanel(QWidget):
         hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         hh.setMinimumSectionSize(30)
         self.table.cellDoubleClicked.connect(lambda r, _c: self.view_phase(r))
-        lay.addWidget(self.table, 2)
+        self.table.setMinimumHeight(170)
+        self.table.setToolTip('Volumes in mL; Mass = LV mass in g (myocardial volume x 1.05 g/mL)')
+        lay.addWidget(self.table, 3)
         row = QHBoxLayout()
         view = QPushButton("View selected phase")
         view.clicked.connect(lambda: self.view_phase(self.table.currentRow()))

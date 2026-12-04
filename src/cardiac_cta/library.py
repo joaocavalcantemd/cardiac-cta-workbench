@@ -113,6 +113,7 @@ class Library:
         from cardiac_cta import fourd
 
         source = Path(source)
+        self.load()  # merge what another window or the catalogue wrote meanwhile, so nothing is overwritten
         by_study: dict[str, list] = {}
         for s in series:
             by_study.setdefault(s.study_uid, []).append(s)

@@ -158,7 +158,11 @@ class StudiesPage(QWidget):
         self.table.setSortingEnabled(False)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(STUDY_COLUMNS.index("Description"), QHeaderView.Stretch)
+        # Description is long and least important: fixed, user-resizable width; the 4D column takes the rest
+        hh.setSectionResizeMode(STUDY_COLUMNS.index("Description"), QHeaderView.Interactive)
+        self.table.setColumnWidth(STUDY_COLUMNS.index("Description"), 220)
+        hh.setSectionResizeMode(STUDY_COLUMNS.index("4D analysis"), QHeaderView.Stretch)
+        self.table.setWordWrap(False)
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.cellDoubleClicked.connect(lambda r, _c: self.open_row(r))
         split.addWidget(self.table)
