@@ -120,6 +120,8 @@ class Library:
         groups = fourd.multiphase_groups(series)
         added = []
         for uid, items in by_study.items():
+            if not any((s.modality or "").upper() == "CT" for s in items):
+                continue  # the directory is for cardiac CT only (MR, US, ... studies are not listed)
             first = items[0]
             if source.is_file():
                 where = str(source)
@@ -162,9 +164,20 @@ class Library:
         self.save()
         return added
 
-    def remove(self, study_uid: str) -> None:
-        if self.studies.pop(study_uid, None) is not None:
+    def remove(self, study_uids) -> int:
+        """Take studies off the list (the DICOM files and any saved results stay where they are)."""
+        if isinstance(study_uids, str):
+            study_uids = [study_uids]
+        self.load()
+        n = sum(self.studies.pop(uid, None) is not None for uid in study_uids)
+        if n:
             self.save()
+        return n
+
+    def purge_non_ct(self) -> int:
+        """Remove studies without any CT series (catalogued by earlier versions)."""
+        bad = [uid for uid, e in self.studies.items() if "CT" not in (e.modalities or "").upper().split("\\")]
+        return self.remove(bad) if bad else 0
 
     # ------------------------------------------------------------------ queries
     def filtered(self, text: str = "", period: str = "all", today: date | None = None,

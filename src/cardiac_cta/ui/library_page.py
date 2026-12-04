@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QProcess, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPixmap
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -97,6 +97,10 @@ class StudiesPage(QWidget):
         super().__init__()
         self.host = host
         self.library = Library()
+        try:
+            self.library.purge_non_ct()
+        except OSError:
+            pass
         self.entries: list[StudyEntry] = []
         self.batch = BatchRunner(self)
 
@@ -123,6 +127,11 @@ class StudiesPage(QWidget):
                                      "phase, compute EDV / ESV / EF and LV mass, and save a session")
         self.batch_button.clicked.connect(self.batch_selected)
         top.addWidget(self.batch_button)
+        rm = QPushButton("Remove from list")
+        rm.setToolTip("Delete the selected studies from this list (Del key). DICOM files and saved results on disk "
+                      "are not touched; importing the folder again brings a study back.")
+        rm.clicked.connect(self.remove_selected)
+        top.addWidget(rm)
         lay.addLayout(top)
 
         filt = QHBoxLayout()
@@ -165,6 +174,15 @@ class StudiesPage(QWidget):
         self.table.setWordWrap(False)
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.cellDoubleClicked.connect(lambda r, _c: self.open_row(r))
+        self.table.setContextMenuPolicy(Qt.ActionsContextMenu)
+        for text, fn in (("Open", lambda: self.open_row(self._selected_rows()[0]) if self._selected_rows() else None),
+                         ("Batch 4D analysis of selected", self.batch_selected),
+                         ("Remove from list…", self.remove_selected)):
+            act = QAction(text, self.table)
+            act.triggered.connect(fn)
+            self.table.addAction(act)
+        delete = QShortcut(QKeySequence.Delete, self.table)
+        delete.activated.connect(self.remove_selected)
         split.addWidget(self.table)
 
         self.tabs = QTabWidget()
@@ -377,6 +395,27 @@ class StudiesPage(QWidget):
         e = self.entries[r]
         done = any(s.n_done for s in fourd_status(e))
         self.openStudy.emit(e, ("4d", None) if done else None)
+
+    def remove_selected(self) -> None:
+        entries = self.selected_entries()
+        if not entries:
+            return
+        busy = {j["study_uid"] for j in self.batch.jobs if j["status"] in ("queued", "running")}
+        if busy & {e.study_uid for e in entries}:
+            QMessageBox.information(self, "Remove", "A selected study is in the batch queue; wait for it to finish.")
+            return
+        ans = QMessageBox.question(
+            self, "Remove from list",
+            f"Remove {len(entries)} stud{'y' if len(entries) == 1 else 'ies'} from the study list?\n\n"
+            "Only the list entry is removed: the DICOM files and any saved segmentation results stay on disk.",
+        )
+        if ans != QMessageBox.Yes:
+            return
+        n = self.library.remove([e.study_uid for e in entries])
+        self.thumbs.clear()
+        self.sessions.clear()
+        self.refresh()
+        self.host._status(f"Removed {n} stud{'y' if n == 1 else 'ies'} from the list.", busy=False)
 
     # ------------------------------------------------------------------ catalogue
     def catalogue_folder(self) -> None:

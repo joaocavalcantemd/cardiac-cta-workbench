@@ -191,3 +191,21 @@ def test_studies_page_batch_and_reopen(qapp, tmp_path, monkeypatch):
     assert win.fourd.functions["LV"].es_index == 2 and win.fourd.functions["LV"].adjusted
     win.fourd.stop_cine()
     win.close()
+
+
+def test_only_ct_studies_listed_and_remove(tmp_path):
+    from cardiac_cta.dicom.scanner import scan_path
+
+    root = _studies(tmp_path)
+    lib = Library(tmp_path / "library.json")
+    series = scan_path(root / "study_b")
+    for s in series:
+        s.modality = "MR"
+    assert lib.add_series(series, root / "study_b") == [] and not lib.studies
+    catalogue(root, lib)
+    assert len(lib.studies) == 2
+    lib.studies["1.2.3.200"].modalities = "MR"
+    lib.save()
+    assert lib.purge_non_ct() == 1 and set(Library(tmp_path / "library.json").studies) == {"1.2.3.100"}
+    assert lib.remove(["1.2.3.100"]) == 1 and not Library(tmp_path / "library.json").studies
+    assert (root / "study_a").exists()  # files are untouched
