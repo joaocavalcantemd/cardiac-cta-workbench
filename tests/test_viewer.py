@@ -116,3 +116,16 @@ def test_render_matches_standard_slice(views):
     state, vs = views
     img = vs["axial"].render_image()
     assert img.width() > 0 and not img.isNull()
+
+
+def test_label_surfaces_extracted():
+    pytest.importorskip("vtk")
+    from cardiac_cta.ui.view3d import label_surfaces
+
+    lab = np.zeros((20, 20, 20), dtype=np.uint8)
+    lab[5:15, 5:15, 5:15] = 1
+    lab[2:4, 2:4, 2:4] = 3
+    surf = label_surfaces(lab, origin=(0, 0, 0), spacing=(1, 1, 1), codes=[1, 3, 5])
+    assert set(surf) == {1, 3}
+    b = surf[1].GetBounds()  # (xmin, xmax, ymin, ymax, zmin, zmax) in mm
+    assert 4 <= b[0] <= 6 and 13 <= b[1] <= 15

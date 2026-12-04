@@ -19,6 +19,7 @@ dependencies = [
   "nibabel>=5.2",
   "TotalSegmentator==2.18.0",
   "torch>=2.2",
+  "vtk>=9.3",
 ]
 
 [project.optional-dependencies]

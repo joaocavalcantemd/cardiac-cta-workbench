@@ -131,14 +131,28 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ layout
     def _build_central(self) -> None:
-        splitter = QSplitter(Qt.Horizontal)
-        for p in ("axial", "coronal", "sagittal"):
-            splitter.addWidget(self.views[p])
-        splitter.setSizes([1, 1, 1])
+        from cardiac_cta.ui.view3d import View3D
+
+        self.view3d = View3D(self.state)
+        self.top_split = QSplitter(Qt.Horizontal)
+        self.bottom_split = QSplitter(Qt.Horizontal)
+        splitter = QSplitter(Qt.Vertical)
+        splitter.addWidget(self.top_split)
+        splitter.addWidget(self.bottom_split)
+        self.mpr_splitter = splitter
+        self._apply_layout("2 × 2 with 3D")
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([500, 500])
         container = QWidget()
         layout = QVBoxLayout(container)
         layout.setContentsMargins(2, 2, 2, 2)
         bar = QHBoxLayout()
+        bar.addWidget(QLabel("Layout:"))
+        self.layout_combo = QComboBox()
+        self.layout_combo.addItems(["2 × 2 with 3D", "1 × 3 MPR"])
+        self.layout_combo.currentTextChanged.connect(self._apply_layout)
+        bar.addWidget(self.layout_combo)
         bar.addWidget(QLabel("Window preset:"))
         self.wl_combo = QComboBox()
         self.wl_combo.addItems(list(WL_PRESETS))
@@ -164,6 +178,25 @@ class MainWindow(QMainWindow):
         layout.addLayout(bar)
         layout.addWidget(splitter, 1)
         self.setCentralWidget(container)
+
+    def _apply_layout(self, name: str) -> None:
+        for w in (*self.views.values(), self.view3d):
+            w.setParent(None)
+        if name.startswith("1"):
+            for p in ("axial", "coronal", "sagittal"):
+                self.top_split.addWidget(self.views[p])
+            self.bottom_split.hide()
+            self.top_split.setSizes([1, 1, 1])
+        else:
+            self.top_split.addWidget(self.views["axial"])
+            self.top_split.addWidget(self.views["coronal"])
+            self.bottom_split.addWidget(self.views["sagittal"])
+            self.bottom_split.addWidget(self.view3d)
+            self.bottom_split.show()
+            self.top_split.setSizes([1, 1])
+            self.bottom_split.setSizes([1, 1])
+        for w in (*self.views.values(), self.view3d):
+            w.show()
 
     def _build_study_dock(self) -> None:
         dock = QDockWidget("A · Study and series", self)
