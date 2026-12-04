@@ -319,7 +319,7 @@ class MainWindow(QMainWindow):
         video.setToolTip("Save the 4D cine as MP4 or AVI: one view (axial, sagittal, coronal, 3D) or all four together")
         video.clicked.connect(self.save_video)
         bar.addWidget(video)
-        for combo, width in ((self.layout_combo, 105), (self.wl_combo, 160)):
+        for combo, width in ((self.layout_combo, 105), (self.wl_combo, 150)):
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             combo.setFixedWidth(width)
         bar.addStretch(1)

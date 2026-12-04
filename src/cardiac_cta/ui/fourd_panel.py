@@ -283,20 +283,21 @@ class FourDPanel(QWidget):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         hh = self.table.horizontalHeader()
-        # Numbers always fit (3-4 digits); the ED/ES marks column takes what is left and elides (full text in tooltip).
-        # Numbers get a fixed width that always holds 4 digits (also with Windows display scaling); the ED/ES
-        # marks column takes what is left and elides (full text in its tooltip).
+        # Fixed widths that always hold 4-digit numbers and "LV ED" (also with Windows display scaling); compact
+        # ED / ES marks with the full text in the tooltip.
         hh.setSectionResizeMode(QHeaderView.Fixed)
-        hh.setSectionResizeMode(1, QHeaderView.Stretch)
         hh.setMinimumSectionSize(20)
         fm = self.table.fontMetrics()
         num_w = max(fm.horizontalAdvance("0000"), hh.fontMetrics().horizontalAdvance("Mass")) + 10
         self.table.setColumnWidth(0, fm.horizontalAdvance("100%") + 12)
         for c in range(2, 8):
             self.table.setColumnWidth(c, num_w)
+        self.table.setColumnWidth(1, max(fm.horizontalAdvance("LV ED+"), hh.fontMetrics().horizontalAdvance("ED/ES")) + 14)
+        self.table.horizontalHeaderItem(1).setToolTip("End-diastole / end-systole phase of each ventricle")
+        self.table.verticalHeader().setDefaultSectionSize(fm.height() + 6)  # compact rows: more phases visible
         self.table.setTextElideMode(Qt.ElideRight)
         self.table.cellDoubleClicked.connect(lambda r, _c: self.view_phase(r))
-        self.table.setMinimumHeight(170)
+        self.table.setMinimumHeight(230)
         self.table.setToolTip('Volumes in mL; Mass = LV mass in g (myocardial volume x 1.05 g/mL)')
         lay.addWidget(self.table, 3)
         row = QHBoxLayout()
@@ -634,7 +635,16 @@ class FourDPanel(QWidget):
                     marks.setdefault(idx, []).append(f"{k} {tag}")
         for r, p in enumerate(self.phases):
             label = p.label.replace(" R-R", "")
-            mark = ", ".join(marks.get(r, [])) if p.status == "done" else p.status
+            tags = marks.get(r, [])
+            full = ", ".join(tags)
+            kinds = {t.split()[1] for t in tags}
+            # compact: "ED" / "ES" when both ventricles share the phase, else e.g. "LV ED" (+ when more; tooltip has all)
+            if p.status != "done":
+                mark = p.status
+            elif len(tags) == 2 and len(kinds) == 1:
+                mark = kinds.pop()
+            else:
+                mark = tags[0] + ("+" if len(tags) > 1 else "") if tags else ""
             if p.label in self.edited_phases:
                 mark = ("✎ " + mark).strip()
             vals = [label, mark] + [("" if p.volumes.get(k) is None else f"{p.volumes[k]:.0f}") for k in fourd.VOLUME_KEYS]
@@ -642,7 +652,7 @@ class FourDPanel(QWidget):
             for c, v in enumerate(vals):
                 item = QTableWidgetItem(v)
                 if c == 1 and v:
-                    item.setToolTip(v)
+                    item.setToolTip(full or v)
                 if c >= 2:
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if 2 <= c < 2 + len(fourd.VOLUME_KEYS):
