@@ -96,8 +96,8 @@ def progress_color(fraction: float) -> QColor:
     return QColor.fromHsvF(f * 0.33, 0.70, 0.95)  # bright enough for black text
 
 
-BAR_FONT_PT = 14  # Joao: size 14 pt, bold, black
-BAR_ROW_PX = 34  # study rows tall enough for it
+BAR_FONT_PT = 11  # Joao: size 11 pt, bold, black
+BAR_ROW_PX = 30  # study rows tall enough for it
 
 
 class ProgressDelegate(QStyledItemDelegate):

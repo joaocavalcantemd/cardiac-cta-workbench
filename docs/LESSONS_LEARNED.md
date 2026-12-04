@@ -152,5 +152,5 @@ Read each request literally, and check the wording when a control is described.
 
 ## 8. Change log of user-facing tweaks
 
-- 2026-12-04: progress bar labels on the study list are 14 pt, bold, black (study rows 34 px tall), on a light track, with brighter
+- 2026-12-04: progress bar labels on the study list are bold and black (study rows 30 px tall); Joao first asked for 14 pt, then settled on 11 pt after seeing it, on a light track, with brighter
   spectrum colours so black text reads at any %. Series that were never analysed no longer add "; –" to the label.
