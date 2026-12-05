@@ -1,8 +1,9 @@
 name: Windows build, tests and installer
 
+# Not on every push to main (that sent a "run cancelled" email for each quick push during tune-up).
+# Runs when started by hand (Actions tab > this workflow > Run workflow), on version tags and on pull requests.
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
